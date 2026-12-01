@@ -1,3 +1,4 @@
+import { enforceIosStoreEndpoint } from '../_shared/ios-store-safety.ts';
 import { z } from 'zod';
 import { authenticated, enforceGenerationGuardrails } from '../_shared/context.ts';
 import { requireAiDataConsent } from '../_shared/kivelle-ai-consent.ts';
@@ -24,6 +25,7 @@ Deno.serve(async(request)=>{
   const correlationId=request.headers.get('x-correlation-id')??crypto.randomUUID();
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:corsHeaders});
   try{
+    enforceIosStoreEndpoint(request);
     const{user,db}=await authenticated(request);await requireAiDataConsent(db,user.id);const input=await parseBody(request,schema),adultAccess=await resolveAdultAccess(request,user,db);
     const continuity=await activeContinuity(db,user.id);
     const[{data:conversation},{data:entitlement},{data:profile}]=await Promise.all([
