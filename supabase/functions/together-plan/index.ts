@@ -61,7 +61,7 @@ serve(async(request,correlationId)=>{
       throw new AppError('PROVIDER_CONTENT_BLOCKED', 'Try different details for this plan.', 422);
     }
     if ('locationId' in input && input.locationId) await requireIosStorePlace(db, input.locationId, user.id);
-    if ('planId' in input && input.planId) await requireVisiblePlan(input.planId);
+    if ('planId' in input && input.planId && input.action !== 'confirm_proposal') await requireVisiblePlan(input.planId);
     if ('currentPlanId' in input) await requireVisiblePlan(input.currentPlanId);
   }
   const continuity=await activeContinuity(db,user.id);
@@ -203,8 +203,8 @@ serve(async(request,correlationId)=>{
     if (!iosStorePlaceTextAllowed(payload.title, payload.activityKey, payload.proposedActivityKey)) {
       throw new AppError('NOT_FOUND', 'That suggestion is unavailable.', 404);
     }
-    const planId = payload.planId ?? payload.targetId;
-    if (targetType !== 'date' && typeof planId === 'string' && planId && !input.planId) await requireVisiblePlan(planId);
+    const planId = input.planId ?? payload.planId ?? payload.targetId;
+    if (targetType !== 'date' && typeof planId === 'string' && planId) await requireVisiblePlan(planId);
   }
   if(targetType==='date'&&['plan_cancel','cancel_plan','plan_reschedule','reschedule_plan'].includes(candidate.candidate_type)){
     const sessionId=input.planId??String(payload.planId??payload.targetId??'');
