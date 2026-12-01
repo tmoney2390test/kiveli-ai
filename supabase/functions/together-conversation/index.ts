@@ -94,7 +94,12 @@ serve(async (request, correlationId) => {
   const preparedAt=performance.now();
 
   if (input.action === 'management' || input.action === 'archive_many' || input.action === 'resume_saved') {
-    return json({data:await manageAccountChats(db,user.id,input),correlationId},200,correlationId);
+    const data = await manageAccountChats(db, user.id, input);
+    if (iosStore && input.action === 'management' && Array.isArray(data.items)) {
+      const visible = await filterIosStoreConversations(db, user.id, data.items);
+      data.items = visible.map(row => ({ ...projectIosStoreConversation(row), life_title: 'Kivelli Life' }));
+    }
+    return json({ data, correlationId }, 200, correlationId);
   }
 
   if (input.action === 'open_from_world_pulse') {
@@ -264,7 +269,8 @@ serve(async (request, correlationId) => {
       .order('user_archived_at', { ascending: false })
       .limit(100);
     if (error) throw new AppError('INTERNAL_ERROR', 'Archived chats could not be loaded.', 500, true);
-    const enriched = (data ?? []).map((conversation) => ({ ...projectConversation(conversation,false), message_count: Number(conversation.together_messages?.[0]?.count ?? 0)+Number(conversation.metadata?.branchPrefixCount??0) }));
+    const rows = iosStore ? await filterIosStoreConversations(db, user.id, data ?? []) : data ?? [];
+    const enriched = rows.map((conversation) => ({ ...(iosStore ? projectIosStoreConversation(conversation) : projectConversation(conversation,false)), message_count: Number(conversation.together_messages?.[0]?.count ?? 0)+Number(conversation.metadata?.branchPrefixCount??0) }));
     await track(db, user.id, 'conversation_archive_viewed', { conversationCount: enriched.length, purgedCount });
     return json({ data: enriched, correlationId }, 200, correlationId);
   }
@@ -456,7 +462,7 @@ serve(async (request, correlationId) => {
       continuityId: String(path.continuity_id),
       conversationId: String(path.id),
       title: String(path.title ?? ''),
-      preview: String(path.last_message_preview ?? ''),
+      preview: iosStore ? '' : String(path.last_message_preview ?? ''),
       lastUsedAt: path.last_message_at ? String(path.last_message_at) : null,
     })) }, correlationId }, 200, correlationId);
   }
@@ -465,7 +471,8 @@ serve(async (request, correlationId) => {
     const { data, error } = await db.from('together_conversations').select(CONVERSATION_WITH_MESSAGE_COUNT_SELECT).eq('user_id', user.id).eq('character_instance_id', input.characterInstanceId).is('user_archived_at', null).order('created_at', { ascending: false }).limit(100);
     if (error) throw new AppError('INTERNAL_ERROR', 'Conversation history could not be loaded.', 500, true);
     const adultTextAuthorized=(data?.[0])?await privateTextProjectionAuthorizedForConversation({db,userId:user.id,continuityId:continuity.id,conversation:data[0],access:adultAccess}):false;
-    const enriched = (data ?? []).map((conversation) => ({ ...projectConversation(conversation,false), message_count: Number(conversation.together_messages?.[0]?.count ?? 0)+Number(conversation.metadata?.branchPrefixCount??0) }));
+    const rows = iosStore ? await filterIosStoreConversations(db, user.id, data ?? []) : data ?? [];
+    const enriched = rows.map((conversation) => ({ ...(iosStore ? projectIosStoreConversation(conversation) : projectConversation(conversation,false)), message_count: Number(conversation.together_messages?.[0]?.count ?? 0)+Number(conversation.metadata?.branchPrefixCount??0) }));
     await track(db, user.id, 'conversation_history_viewed', { characterInstanceId: input.characterInstanceId });
     return json({ data: enriched, correlationId }, 200, correlationId);
   }

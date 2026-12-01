@@ -186,13 +186,17 @@ function rowsOrValues(value: unknown): string[] {
 }
 
 export function projectIosStoreConversation(row: Record<string, unknown>): Record<string, unknown> {
+  const { canonical_context: _canonical, safe_context: _safe, ...visible } = row;
+  const metadata = record(row.metadata);
+  const chatPreferences = record(metadata.chatPreferences);
   return {
-    ...row,
+    ...visible,
     title: null, summary: null, last_message_preview: null, last_message_attachment_kind: null,
     metadata: {
+      ...(typeof metadata.branchId === 'string' ? { branchId: metadata.branchId } : {}),
       chatPreferences: {
-        responseStyle: record(record(row.metadata).chatPreferences).responseStyle,
-        textSize: record(record(row.metadata).chatPreferences).textSize,
+        responseStyle: chatPreferences.responseStyle,
+        textSize: chatPreferences.textSize,
         contentMode: 'romance',
       },
     },
