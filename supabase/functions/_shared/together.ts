@@ -1,4 +1,5 @@
 import { signImagePreviews } from './media-image-previews.ts';
+import { iosStoreCharacterSlugs } from '../../../packages/together-domain/src/ios-store-content.ts';
 import { scheduleRunsOnDate } from '../../../packages/together-domain/src/schedule-rotation.ts';
 import {publicArcView,isConvertedArcEvent} from './scenario-catalog.ts';
 import { dailyDialogueUsage } from './kivelle-daily-dialogue-usage.ts';
@@ -201,14 +202,23 @@ export function safeAnalyticsProperties(value:Record<string,unknown>,depth=0):Re
   return safe;
 }
 
-export async function buildExploreCatalogSnapshot(db:SupabaseClient,userId:string):Promise<Record<string,unknown>>{
+function snapshotDiscoverableQuery(db: SupabaseClient, userId: string, iosCatalogRevision?: string) {
+  const query = db.from('together_character_templates').select(SNAPSHOT_DISCOVERABLE_CHARACTER_SELECT)
+    .neq('lifecycle_status', 'archived').order('name');
+  return iosCatalogRevision === undefined
+    ? query.or(`and(published.eq.true,can_be_selected.eq.true),creator_id.eq.${userId}`)
+    : query.eq('published', true).eq('can_be_selected', true).is('creator_id', null)
+      .in('slug', iosStoreCharacterSlugs(iosCatalogRevision));
+}
+
+export async function buildExploreCatalogSnapshot(db:SupabaseClient,userId:string,iosCatalogRevision?:string):Promise<Record<string,unknown>>{
   const catalog=loadSnapshotCatalog(db);
   const continuity=await activeContinuity(db,userId);
   const[worlds,locations,characterWorldPresence,discoverable,favorites,events]=await Promise.all([
     catalog.then((value)=>value.worlds),
     catalog.then((value)=>value.locations),
     catalog.then((value)=>value.characterWorldPresence),
-    db.from('together_character_templates').select(SNAPSHOT_DISCOVERABLE_CHARACTER_SELECT).or(`and(published.eq.true,can_be_selected.eq.true),creator_id.eq.${userId}`).neq('lifecycle_status','archived').order('name'),
+    snapshotDiscoverableQuery(db, userId, iosCatalogRevision),
     db.from('together_character_favorites').select('character_template_id').eq('user_id',userId).order('created_at',{ascending:false}),
     db.from('together_life_events').select('*').eq('user_id',userId).eq('continuity_id',continuity.id).lte('starts_at',new Date(Date.now()+7*86400000).toISOString()).or(`ends_at.is.null,ends_at.gte.${new Date(Date.now()-6*60*60*1000).toISOString()}`).order('starts_at').limit(40),
   ]);
@@ -230,11 +240,11 @@ export async function buildExploreCatalogSnapshot(db:SupabaseClient,userId:strin
   };
 }
 
-export async function buildSnapshot(db: SupabaseClient, userId: string, requestedTimezone?: string | null): Promise<Record<string, unknown>> {
+export async function buildSnapshot(db: SupabaseClient, userId: string, requestedTimezone?: string | null, iosCatalogRevision?: string): Promise<Record<string, unknown>> {
   const profileCheck=await db.from('together_profiles').select('*').eq('user_id',userId).maybeSingle();
   if(profileCheck.error)throw new AppError('INTERNAL_ERROR','Kivelle could not load your account.',500,true);
-  if(!profileCheck.data)return buildOnboardingSnapshot(db,userId,null);
-  if(!profileCheck.data.onboarding_completed_at)return buildOnboardingSnapshot(db,userId,profileCheck.data);
+  if(!profileCheck.data)return buildOnboardingSnapshot(db,userId,null,iosCatalogRevision);
+  if(!profileCheck.data.onboarding_completed_at)return buildOnboardingSnapshot(db,userId,profileCheck.data,iosCatalogRevision);
   let profileForSnapshot=profileCheck;
   if(requestedTimezone&&profileCheck.data.experience_timezone!==requestedTimezone){
     const updatedAt=new Date().toISOString();
@@ -256,6 +266,7 @@ export async function buildSnapshot(db: SupabaseClient, userId: string, requeste
     ? db.from('together_character_homes').select('id,character_version_id,world_id,district_anchor_location_id,name,residence_type,description,visits_enabled,personal_details,possible_activities,artwork:together_home_artwork!together_character_homes_artwork_fk(storage_bucket,storage_path,thumbnail_path,status)').in('character_version_id',activeVersionIds).eq('active',true)
     : Promise.resolve({data:[],error:null});
   const scheduleTemplates=fetchScheduleTemplates(db,activeVersionIds);
+  const discoverableQuery = snapshotDiscoverableQuery(db, userId, iosCatalogRevision);
   const [profile, personas, continuities, worlds, locations, userWorlds, characterWorldPresence, instances, discoverable, favorites, schedules, scheduleEvents, relationships, relationshipPlaces, pendingMilestones, milestoneHistory, dates, moments, memories, threads, conversations, sceneSessions, sceneParticipants, events, sharedPlans, conversationEvents, proactive, entitlements, preferences, storyArcs, trips, photoOpportunities, generatedMedia, conversationActions, dailyMessages] = await Promise.all([
     Promise.resolve(profileForSnapshot),
     db.from('together_user_personas').select('*').eq('user_id',userId).order('is_default',{ascending:false}).order('created_at'),
@@ -265,10 +276,9 @@ export async function buildSnapshot(db: SupabaseClient, userId: string, requeste
     db.from('together_user_worlds').select('*').eq('user_id',userId),
     catalog.then((value)=>value.characterWorldPresence),
     Promise.resolve(instanceRows),
-    // Startup carries a small discovery preview. Explore refreshes the complete
-    // catalog independently, so signing hundreds of portrait candidates never
-    // blocks the first home viewport.
-    db.from('together_character_templates').select(SNAPSHOT_DISCOVERABLE_CHARACTER_SELECT).or(`and(published.eq.true,can_be_selected.eq.true),creator_id.eq.${userId}`).neq('lifecycle_status','archived').order('name').limit(48),
+    // iOS uses a bounded roster with bundled portraits. Web carries a preview
+    // and refreshes the full catalog separately in Explore.
+    iosCatalogRevision === undefined ? discoverableQuery.limit(48) : discoverableQuery,
     db.from('together_character_favorites').select('character_template_id').eq('user_id',userId).order('created_at',{ascending:false}),
     scheduleTemplates,
     db.from('together_character_schedule_events').select('*').eq('user_id',userId).eq('continuity_id',continuity.id).gte('ends_at',new Date(Date.now()-86400000).toISOString()).lte('starts_at',new Date(Date.now()+2*86400000).toISOString()).order('starts_at').limit(300),
@@ -418,12 +428,14 @@ export async function buildCharacterPresenceSnapshot(
   };
 }
 
-async function buildOnboardingSnapshot(db:SupabaseClient,userId:string,profile:Record<string,unknown>|null):Promise<Record<string,unknown>>{
+async function buildOnboardingSnapshot(db:SupabaseClient,userId:string,profile:Record<string,unknown>|null,iosCatalogRevision?:string):Promise<Record<string,unknown>>{
   const[worlds,locations,characterWorldPresence,discoverable,entitlements,preferences]=await Promise.all([
     db.from('together_worlds').select('*').eq('published',true),
     db.from('together_locations').select('*').is('owner_user_id',null),
     db.from('together_character_world_presence').select('*'),
-    db.from('together_character_templates').select(SNAPSHOT_DISCOVERABLE_CHARACTER_SELECT).eq('published',true).eq('can_be_selected',true).neq('lifecycle_status','archived').order('name'),
+    iosCatalogRevision === undefined
+      ? db.from('together_character_templates').select(SNAPSHOT_DISCOVERABLE_CHARACTER_SELECT).eq('published',true).eq('can_be_selected',true).neq('lifecycle_status','archived').order('name')
+      : snapshotDiscoverableQuery(db, userId, iosCatalogRevision),
     db.from('together_entitlements').select('*').eq('user_id',userId).maybeSingle(),
     db.from('together_notification_preferences').select('*').eq('user_id',userId).maybeSingle(),
   ]);

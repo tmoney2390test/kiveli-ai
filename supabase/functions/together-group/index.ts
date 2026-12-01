@@ -125,8 +125,12 @@ serve(async (request, correlationId) => {
   if (input.action === "create" || input.action === "create_from_scene" || input.action === "create_from_world_pulse") {
     if (input.action === "create_from_world_pulse" && !worldPulseV2Enabled()) throw new AppError("NOT_FOUND", "World Pulse is unavailable.", 404);
     const pulse = input.action === "create_from_world_pulse"
-      ? await requireFreshWorldPulse({ db, userId: user.id, continuityId: continuity.id, occurrenceId: input.occurrenceId })
+      ? await requireFreshWorldPulse({ db, userId: user.id, continuityId: continuity.id, occurrenceId: input.occurrenceId, iosStore })
       : null;
+    if (iosStore && pulse) {
+      if (!iosStorePlaceTextAllowed(pulse.occurrence.group_message_snapshot)) throw new AppError('NOT_FOUND', 'This World Pulse is unavailable.', 404);
+      for (const template of pulse.templates.values()) requireIosStoreCharacter(template);
+    }
     if (pulse && pulse.participants.length < 2) throw new AppError("VALIDATION_FAILED", "This event has one participant. Open a direct chat.", 400);
     await enforceRateLimit(db, user.id, "together_group_create", 12, 3600);
     if (pulse) {
@@ -1073,3 +1077,4 @@ async function signGroupAssets(db: any, messages: any[], media: any[],security?:
 
 async function projectReactions(db:any,reactions:any[],authorized:boolean){if(authorized||!reactions.length)return reactions;const ids=[...new Set(reactions.map((reaction:any)=>String(reaction.message_id??'')).filter(Boolean))];if(!ids.length)return[];const{data}=await db.from('together_messages').select('id').in('id',ids).eq('visibility_scope','all').in('content_rating',['safe','suggestive']);const visible=new Set((data??[]).map((message:any)=>String(message.id)));return reactions.filter((reaction:any)=>visible.has(String(reaction.message_id)));}
 function projectGroupConversation(conversation:any,authorized:boolean){const safe={...conversation},canonical=safe.canonical_context&&typeof safe.canonical_context==='object'?safe.canonical_context:{},projected=safe.safe_context&&typeof safe.safe_context==='object'?safe.safe_context:{};safe.summary=authorized?String(canonical.summary??safe.summary??'')||null:String(projected.summary??'')||null;delete safe.canonical_context;delete safe.safe_context;return safe;}
+import { iosStorePlaceTextAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';

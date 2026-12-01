@@ -1,12 +1,13 @@
 import { iosStoreCharacter, iosStoreEditorialTextAllowed } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { iosStorePlaceAllowed, iosStorePlaceTextAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';
 import type { WorldPulseV2Event } from '../../../packages/together-domain/src/world-pulse-v2.ts';
-import { isIosStoreRequest } from '../_shared/ios-store-safety.ts';
+import { iosStoreRequestCatalog, isIosStoreRequest } from '../_shared/ios-store-safety.ts';
 import { AppError } from '../_shared/types.ts';
 
-function projectIosPulse<T extends WorldPulseV2Event>(event: T): T | null {
-  if (!iosStoreEditorialTextAllowed(event.title, event.feedSummary, event.location.name)) return null;
+function projectIosPulse<T extends WorldPulseV2Event>(event: T, catalogRevision: string): T | null {
+  if (!iosStorePlaceAllowed(event.location) || !iosStorePlaceTextAllowed(event.title, event.feedSummary)) return null;
   return { ...event, participants: event.participants.filter(person =>
-    iosStoreCharacter(person.slug) && iosStoreEditorialTextAllowed(person.roleLabel)
+    iosStoreCharacter(person.slug, catalogRevision) && iosStoreEditorialTextAllowed(person.roleLabel)
   ) };
 }
 import { z } from 'zod';
@@ -25,6 +26,7 @@ serve(async(request,correlationId)=>{
   const{user,db}=await authenticated(request);await enforceRateLimit(db,user.id,'together_world_pulse',180,3600);
   const url=new URL(request.url),parsed=querySchema.parse({worldId:url.searchParams.get('worldId')??undefined,eventId:url.searchParams.get('eventId')??undefined,conversationId:url.searchParams.get('conversationId')??undefined});
   const iosStore = isIosStoreRequest(request);
+  const catalogRevision = iosStoreRequestCatalog(request);
   const [continuity,requestedWorld,profileResult]=await Promise.all([
     activeContinuity(db,user.id),
     parsed.worldId?db.from('together_worlds').select('id,published,metadata').eq('id',parsed.worldId).maybeSingle():Promise.resolve(null),
@@ -38,8 +40,8 @@ serve(async(request,correlationId)=>{
   if(worldPulseV2Enabled()&&parsed.eventId){
     const detail=await loadWorldPulseV2Detail({db,occurrenceId:parsed.eventId,userId:user.id,continuityId:String(continuity.id)});
     if (!iosStore) return json({data:detail,correlationId},200,correlationId);
-    const event = projectIosPulse(detail.event);
-    if (!event || !iosStoreEditorialTextAllowed(detail.event.detailBody)) {
+    const event = projectIosPulse(detail.event, catalogRevision);
+    if (!event || !iosStorePlaceTextAllowed(detail.event.detailBody)) {
       throw new AppError('NOT_FOUND', 'This event is unavailable.', 404);
     }
     const approvedIds = new Set(event.participants.map(person => person.characterTemplateId));
@@ -66,7 +68,7 @@ serve(async(request,correlationId)=>{
     const pulse=await loadWorldPulseV2({db,worldId,userId:user.id,continuityId:String(continuity.id)});
     // Installed native builds predating V2 still read `items` on Home. Keep
     // their Around Town contract while newer clients use the rich V2 events.
-    const events = iosStore ? pulse.events.map(projectIosPulse).filter(event => event !== null) : pulse.events;
+    const events = iosStore ? pulse.events.map(event => projectIosPulse(event, catalogRevision)).filter(event => event !== null) : pulse.events;
     return json({data:{...pulse,events,items:worldPulseV2LegacyItems(events)},correlationId},200,correlationId);
   }
   const timezone=String(profileResult.data?.experience_timezone??request.headers.get('x-kivelle-timezone')??'UTC');
@@ -75,6 +77,9 @@ serve(async(request,correlationId)=>{
     if(runtime)runtime.waitUntil(task);
     else void task;
   }});
-  const payload = iosStore ? { ...pulse, items: pulse.items.filter(item => iosStoreEditorialTextAllowed(item.title, item.summary)).map(item => ({...item, participantNames: [], participantCharacterInstanceIds: []})) } : pulse;
+  const payload = iosStore ? { ...pulse, items: pulse.items.filter(item =>
+    iosStorePlaceAllowed({ id: item.locationId, slug: item.locationSlug, name: item.locationName }) &&
+      iosStorePlaceTextAllowed(item.title, item.summary)
+  ).map(item => ({...item, participantNames: [], participantCharacterInstanceIds: []})) } : pulse;
   return json({data:{worldId,...payload,generatedAt:new Date().toISOString()},correlationId},200,correlationId);
 });

@@ -1,4 +1,4 @@
-import { filterIosStoreConversations, projectIosStoreConversation, requireIosStoreConversation, requireIosStoreInstance, requireIosStoreTemplate } from '../_shared/ios-store-safety.ts';
+import { filterIosStoreConversations, iosStoreRequestCatalog, projectIosStoreConversation, requireIosStoreConversation, requireIosStoreInstance, requireIosStorePlace, requireIosStoreTemplate } from '../_shared/ios-store-safety.ts';
 import {assertHomePlanWelcome} from '../_shared/character-homes.ts';
 import { contextCostActivation } from '../../../packages/together-domain/src/context-cost-confirmation.ts';
 import { contextPreferences, normalizeContextPreference } from '../../../packages/together-domain/src/chat-context.ts';
@@ -86,6 +86,7 @@ serve(async (request, correlationId) => {
   const iosStore = adultAccess.client_surface === 'ios';
   if (iosStore && 'characterInstanceId' in input) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
   if (iosStore && 'conversationId' in input && input.conversationId) await requireIosStoreConversation(db, user.id, input.conversationId);
+  if (iosStore && input.action === 'enter_scene') await requireIosStorePlace(db, input.locationId, user.id);
   if (iosStore && input.action === 'open_from_world_pulse') await requireIosStoreTemplate(db, input.characterTemplateId);
   if (iosStore && input.action === 'settings') {
     input.contentMode = undefined;
@@ -96,7 +97,7 @@ serve(async (request, correlationId) => {
   if (input.action === 'management' || input.action === 'archive_many' || input.action === 'resume_saved') {
     const data = await manageAccountChats(db, user.id, input);
     if (iosStore && input.action === 'management' && Array.isArray(data.items)) {
-      const visible = await filterIosStoreConversations(db, user.id, data.items);
+      const visible = await filterIosStoreConversations(db, user.id, data.items, iosStoreRequestCatalog(request));
       data.items = visible.map(row => ({ ...projectIosStoreConversation(row), life_title: 'Kivelli Life' }));
     }
     return json({ data, correlationId }, 200, correlationId);
@@ -105,16 +106,16 @@ serve(async (request, correlationId) => {
   if (input.action === 'open_from_world_pulse') {
     if (!worldPulseV2Enabled()) throw new AppError('NOT_FOUND', 'World Pulse is unavailable.', 404);
     const result = await openDirectFromWorldPulse({ db, userId: user.id, continuityId: String(continuity.id),
-      occurrenceId: input.occurrenceId, characterTemplateId: input.characterTemplateId, requestId: input.requestId });
+      occurrenceId: input.occurrenceId, characterTemplateId: input.characterTemplateId, requestId: input.requestId, iosStore });
     await track(db, user.id, 'world_pulse_direct_handoff', { occurrenceId: input.occurrenceId,
       characterTemplateId: input.characterTemplateId, conversationId: result.conversation.id });
-    return json({ data: result, correlationId }, 200, correlationId);
+    return json({ data: iosStore ? { ...result, conversation: projectIosStoreConversation(result.conversation) } : result, correlationId }, 200, correlationId);
   }
 
   if (input.action === 'inbox') {
     const { data, error } = await db.from('together_conversations').select('*').eq('user_id', user.id).eq('continuity_id', continuity.id).is('archived_at', null).in('kind', ['direct', 'first_meeting','group']).order('last_message_at', { ascending: false, nullsFirst: false }).limit(100);
     if (error) throw new AppError('INTERNAL_ERROR', 'Messages could not be loaded.', 500, true);
-    const visible = iosStore ? await filterIosStoreConversations(db, user.id, data ?? []) : data ?? [];
+    const visible = iosStore ? await filterIosStoreConversations(db, user.id, data ?? [], iosStoreRequestCatalog(request)) : data ?? [];
     const enriched = visible.map((conversation) => {
       const unread = Boolean(conversation.last_assistant_message_at && (!conversation.last_read_at || new Date(conversation.last_assistant_message_at) > new Date(conversation.last_read_at)));
       // Inbox rows are always a privacy-safe projection. Full private context is
@@ -129,7 +130,7 @@ serve(async (request, correlationId) => {
     const { data, error } = await db.from('together_conversations').select('*').eq('user_id', user.id).eq('continuity_id', continuity.id).is('archived_at', null).in('kind', ['direct', 'first_meeting','group']).order('last_message_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false }).range(input.offset, input.offset + input.limit);
     if (error) throw new AppError('INTERNAL_ERROR', 'Messages could not be loaded.', 500, true);
     const rawPage = (data ?? []).slice(0, input.limit);
-    const page = iosStore ? await filterIosStoreConversations(db, user.id, rawPage) : rawPage;
+    const page = iosStore ? await filterIosStoreConversations(db, user.id, rawPage, iosStoreRequestCatalog(request)) : rawPage;
     const conversationIds = page.map((conversation) => String(conversation.id));
     const groupIds = page.filter((conversation) => conversation.kind === 'group').map((conversation) => String(conversation.id));
     const lastMessageTimes = [...new Set(page.map((conversation) => String(conversation.last_message_at ?? '')).filter(Boolean))];
@@ -269,7 +270,7 @@ serve(async (request, correlationId) => {
       .order('user_archived_at', { ascending: false })
       .limit(100);
     if (error) throw new AppError('INTERNAL_ERROR', 'Archived chats could not be loaded.', 500, true);
-    const rows = iosStore ? await filterIosStoreConversations(db, user.id, data ?? []) : data ?? [];
+    const rows = iosStore ? await filterIosStoreConversations(db, user.id, data ?? [], iosStoreRequestCatalog(request)) : data ?? [];
     const enriched = rows.map((conversation) => ({ ...(iosStore ? projectIosStoreConversation(conversation) : projectConversation(conversation,false)), message_count: Number(conversation.together_messages?.[0]?.count ?? 0)+Number(conversation.metadata?.branchPrefixCount??0) }));
     await track(db, user.id, 'conversation_archive_viewed', { conversationCount: enriched.length, purgedCount });
     return json({ data: enriched, correlationId }, 200, correlationId);
@@ -471,7 +472,7 @@ serve(async (request, correlationId) => {
     const { data, error } = await db.from('together_conversations').select(CONVERSATION_WITH_MESSAGE_COUNT_SELECT).eq('user_id', user.id).eq('character_instance_id', input.characterInstanceId).is('user_archived_at', null).order('created_at', { ascending: false }).limit(100);
     if (error) throw new AppError('INTERNAL_ERROR', 'Conversation history could not be loaded.', 500, true);
     const adultTextAuthorized=(data?.[0])?await privateTextProjectionAuthorizedForConversation({db,userId:user.id,continuityId:continuity.id,conversation:data[0],access:adultAccess}):false;
-    const rows = iosStore ? await filterIosStoreConversations(db, user.id, data ?? []) : data ?? [];
+    const rows = iosStore ? await filterIosStoreConversations(db, user.id, data ?? [], iosStoreRequestCatalog(request)) : data ?? [];
     const enriched = rows.map((conversation) => ({ ...(iosStore ? projectIosStoreConversation(conversation) : projectConversation(conversation,false)), message_count: Number(conversation.together_messages?.[0]?.count ?? 0)+Number(conversation.metadata?.branchPrefixCount??0) }));
     await track(db, user.id, 'conversation_history_viewed', { characterInstanceId: input.characterInstanceId });
     return json({ data: enriched, correlationId }, 200, correlationId);

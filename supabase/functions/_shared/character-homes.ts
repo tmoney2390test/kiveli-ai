@@ -132,8 +132,9 @@ export async function homePlanningLocation(
   db: any,
   userId: string,
   characterInstanceId: string,
+  existingDetails?: Awaited<ReturnType<typeof loadCharacterHome>>,
 ) {
-  const details = await loadCharacterHome(db, userId, characterInstanceId);
+  const details = existingDetails ?? await loadCharacterHome(db, userId, characterInstanceId);
   const { data, error } = await db.rpc("kivelle_ensure_home_location", {
     p_user_id: userId,
     p_character_instance_id: characterInstanceId,

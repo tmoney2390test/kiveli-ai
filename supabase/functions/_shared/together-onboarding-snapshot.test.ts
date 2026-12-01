@@ -21,7 +21,7 @@ function onboardingDb(){
         queried.push(table);
         const result=results[table];if(!result)throw new Error(`Pre-onboarding snapshot should not query ${table}`);
         const query={
-          select(){return query;},eq(){return query;},neq(){return query;},order(){return query;},
+          select(){return query;},eq(){return query;},neq(){return query;},is(){return query;},order(){return query;},
           async maybeSingle(){return result;},
           then(resolve:(value:unknown)=>unknown,reject:(reason:unknown)=>unknown){return Promise.resolve(result).then(resolve,reject);},
         };

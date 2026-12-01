@@ -1,4 +1,4 @@
-import { isIosStoreRequest, projectIosStoreSnapshot, requireIosStoreInstance, requireIosStoreTemplate } from '../_shared/ios-store-safety.ts';
+import { iosStoreRequestCatalog, isIosStoreRequest, projectIosStoreSnapshot, requireIosStoreInstance, requireIosStorePlace, requireIosStoreTemplate } from '../_shared/ios-store-safety.ts';
 import {z} from 'zod';
 import {authenticated,enforceRateLimit} from '../_shared/context.ts';
 import {parseBody} from '../_shared/body.ts';
@@ -23,7 +23,11 @@ serve(async(request,correlationId)=>{
   await enforceRateLimit(db,user.id,'together_companion',30,3600);
   const input=await parseBody(request,schema);
   const iosStore = isIosStoreRequest(request);
-  const project = (data: Record<string, unknown>) => iosStore ? projectIosStoreSnapshot(data) : data;
+  const catalogRevision = isIosStoreRequest(request) ? iosStoreRequestCatalog(request) : undefined;
+  const snapshot = async () => {
+    const data = await buildSnapshot(db, user.id, undefined, catalogRevision);
+    return catalogRevision === undefined ? data : projectIosStoreSnapshot(data, catalogRevision);
+  };
   if (iosStore && input.action === 'set_active') await requireIosStoreInstance(db, user.id, input.characterInstanceId);
   if (iosStore && 'characterTemplateId' in input) await requireIosStoreTemplate(db, input.characterTemplateId);
   const now=new Date().toISOString();
@@ -63,13 +67,19 @@ serve(async(request,correlationId)=>{
     await db.from('together_profiles').update({active_companion_instance_id:target.id,updated_at:now}).eq('user_id',user.id);
     await getActiveConversation(db,user.id,target.id,true);
     await track(db,user.id,'active_companion_switched',{continuity_id:continuity.id,from_character_id:previous??null,to_character_id:target.id,source:input.source});
-    return json({data:project(await buildSnapshot(db,user.id)),correlationId},200,correlationId);
+    return json({data:await snapshot(),correlationId},200,correlationId);
   }
 
   const{data:template}=await db.from('together_character_templates').select('*,together_character_versions(*)').eq('id',input.characterTemplateId).maybeSingle();
   const officialAvailable=Boolean(template?.published&&template?.can_be_selected);
   const privateCreation=Boolean(template?.creator_id===user.id&&template?.visibility==='private'&&['ready','published'].includes(String(template?.lifecycle_status)));
   if(!template||(!officialAvailable&&!privateCreation))throw new AppError('NOT_FOUND','That companion is not available to meet.',404);
+  if (iosStore) {
+    const meeting = template.first_meeting as Record<string, unknown> | null;
+    const locationId = meeting?.location_id ?? meeting?.locationId;
+    if (typeof locationId !== 'string') throw new AppError('NOT_FOUND', 'That first-meeting place is unavailable.', 404);
+    await requireIosStorePlace(db, locationId);
+  }
   const version=(template.together_character_versions??[]).find((item:Record<string,unknown>)=>Number(item.version)===Number(template.current_published_version))??template.together_character_versions?.[0];
   if(!version)throw new AppError('INTERNAL_ERROR','This companion is missing a published identity.',500,true);
   let{data:instance}=await db.from('together_character_instances').select('*').eq('user_id',user.id).eq('continuity_id',continuity.id).eq('character_template_id',template.id).maybeSingle();
@@ -82,7 +92,7 @@ serve(async(request,correlationId)=>{
     // Inviting someone is a valid introduction, but it must not silently replace
     // the active companion or manufacture a separate direct conversation.
     await track(db,user.id,'group_invite_companion_prepared',{continuity_id:continuity.id,character_template_id:template.id,character_instance_id:instance.id});
-    return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
+    return json({data:await snapshot(),correlationId},201,correlationId);
   }
   await Promise.all([db.from('together_continuities').update({active_companion_instance_id:instance.id,updated_at:now}).eq('id',continuity.id).eq('user_id',user.id),db.from('together_profiles').update({active_companion_instance_id:instance.id,updated_at:now}).eq('user_id',user.id)]);
   const conversation=await getActiveConversation(db,user.id,instance.id,true);
@@ -111,5 +121,5 @@ serve(async(request,correlationId)=>{
   }
   await track(db,user.id,'companion_selected',{continuity_id:continuity.id,character_template_id:template.id,character_instance_id:instance.id,source:input.source});
   await track(db,user.id,'first_meeting_started',{character_instance_id:instance.id,source:input.source});
-  return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
+  return json({data:await snapshot(),correlationId},201,correlationId);
 });

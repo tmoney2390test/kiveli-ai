@@ -1,5 +1,5 @@
-import { iosStoreEditorialTextAllowed } from '../../../packages/together-domain/src/ios-store-content.ts';
-import { isIosStoreRequest, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
+import { iosStorePlaceAllowed, iosStorePlaceTextAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';
+import { isIosStoreRequest, projectIosStoreHome, projectIosStorePlaceContext, requireIosStoreInstance, requireIosStorePlace } from '../_shared/ios-store-safety.ts';
 import { z } from 'zod';
 import { authenticated, enforceRateLimit } from '../_shared/context.ts';
 import { parseBody } from '../_shared/body.ts';
@@ -35,9 +35,7 @@ serve(async(request,correlationId)=>{
     if (input.action === 'home_detail' || input.action === 'home_planning') {
       await requireIosStoreInstance(db, user.id, input.characterInstanceId);
     } else if (input.action === 'detail') {
-      const { data, error } = await db.from('together_locations').select('owner_user_id,character_home_id,slug,name,description,category')
-        .eq('id', input.locationId).maybeSingle();
-      if (error || !data || data.owner_user_id || !iosStoreEditorialTextAllowed(data.slug?.replaceAll('-', ' '), data.name, data.description, data.category)) throw new AppError('NOT_FOUND', 'That place is unavailable.', 404);
+      await requireIosStorePlace(db, input.locationId);
     } else if (input.action === 'list') {
       return json({ data: { places: [], quota: { used: 0, limit: 0 } }, correlationId }, 200, correlationId);
     } else {
@@ -45,6 +43,18 @@ serve(async(request,correlationId)=>{
     }
   }
   if(input.action==='home_detail'||input.action==='home_planning'){
+    if (iosStore) {
+      const details = await loadCharacterHome(db, user.id, input.characterInstanceId);
+      if (!iosStorePlaceAllowed(details.home)) throw new AppError('NOT_FOUND', 'That home is unavailable.', 404);
+      const data = input.action === 'home_detail' ? details : await homePlanningLocation(db, user.id, input.characterInstanceId, details);
+      const home = projectIosStoreHome(data.home);
+      return json({ data: {
+        ...data,
+        home,
+        districtName: home.district_anchor_location_id && iosStorePlaceTextAllowed(data.districtName) ? data.districtName : null,
+        availability: { ...data.availability, activity: iosStorePlaceTextAllowed(data.availability.activity) ? data.availability.activity : '' },
+      }, correlationId }, 200, correlationId);
+    }
     const data=await (input.action==='home_detail'?loadCharacterHome:homePlanningLocation)(db,user.id,input.characterInstanceId);
     return json({data,correlationId},200,correlationId);
   }
@@ -94,19 +104,7 @@ serve(async(request,correlationId)=>{
     const place=await resolvePlaceContext({db,locationId:input.locationId,userId:user.id});
     const access=await resolveWorldAccess({db,userId:user.id,worldId:place.world.id});
     if(access==='locked'||access==='available')throw new AppError('NOT_FOUND','That place is unavailable.',404);
-    if (!iosStore) return json({data:{place},correlationId},200,correlationId);
-    const { aiLore: _aiLore, lore, ...location } = place.location;
-    const visiblySafe = (item: { name: string; slug: string; description?: string }) =>
-      iosStoreEditorialTextAllowed(item.name, item.slug.replaceAll('-', ' '), item.description);
-    const filteredLore = Object.fromEntries(Object.entries(lore).filter(([, value]) => (
-      typeof value === 'string' ? iosStoreEditorialTextAllowed(value) : false
-    )));
-    return json({ data: { place: {
-      ...place,
-      location: { ...location, lore: filteredLore, possibleActivities: location.possibleActivities.filter(value => iosStoreEditorialTextAllowed(value)) },
-      ancestry: place.ancestry.filter(visiblySafe).map(({ lore: _lore, ...item }) => item),
-      nearby: place.nearby.filter(visiblySafe).map(item => ({ ...item, possibleActivities: item.possibleActivities.filter(value => iosStoreEditorialTextAllowed(value)) })),
-    } }, correlationId }, 200, correlationId);
+    return json({ data: { place: iosStore ? projectIosStorePlaceContext(place) : place }, correlationId }, 200, correlationId);
   }
   const{data:owned}=await db.from('together_locations').select('*').eq('id',input.locationId).eq('owner_user_id',user.id).is('archived_at',null).maybeSingle();
   if(!owned)throw new AppError('NOT_FOUND','Your place could not be found.',404);

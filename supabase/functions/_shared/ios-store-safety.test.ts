@@ -1,5 +1,6 @@
 import { assertEquals, assertThrows } from 'jsr:@std/assert@1';
-import { iosStoreEditorialTextAllowed, iosStoreImageApproved, iosStoreModerationVersion, iosStoreTextApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { iosStoreCatalogRevision, iosStoreCharacter, iosStoreCharacterSlugs, iosStoreEditorialTextAllowed, iosStoreImageApproved, iosStoreModerationVersion, iosStoreTextApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { iosStorePlaceAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';
 import { enforceIosStoreEndpoint, projectIosStoreSnapshot, requireIosStoreCharacter, requireIosStoreText } from './ios-store-safety.ts';
 import { projectConversationRows } from './content-projection.ts';
 import { AppError } from './types.ts';
@@ -42,13 +43,51 @@ Deno.test('a reviewed name does not allow an adult occupation or a custom creati
   const custom = { ...hana, id: 'c', creator_id: 'user' };
   const unreviewed = { id: 'u', slug: 'unreviewed-character', occupation: 'Painter' };
   const snapshot = { discoverableCharacters: [hana, unsafeOccupation, custom, unreviewed], characters: [],
-    locations: [{ id: 'place', name: 'Observatory', possible_activities: ['Look at the stars', 'Visit the brothel'] }] };
+    locations: [
+      { id: 'place', name: 'Observatory', possible_activities: ['Look at the stars'] },
+      { id: 'other', name: 'Meeting hall', possible_activities: ['Visit the brothel'] },
+    ] };
   const projected = projectIosStoreSnapshot(snapshot);
   assertEquals((projected.discoverableCharacters as Record<string, unknown>[]).map(row => row.id), ['h']);
   assertEquals((projected.locations as Record<string, unknown>[])[0]?.possible_activities, ['Look at the stars']);
+  assertEquals((projected.locations as Record<string, unknown>[]).map(row => row.id), ['place']);
   assertThrows(() => requireIosStoreCharacter(unsafeOccupation), AppError);
   assertThrows(() => requireIosStoreCharacter(custom), AppError);
   assertEquals(iosStoreEditorialTextAllowed('A cafe under the stars'), true);
+});
+
+Deno.test('each published world has 20 reviewed companions, and older clients keep their original portraits', () => {
+  const worlds = ['juniper-city', 'port-vervelle', 'neon-kyo', 'vespormoor', 'northvale', 'eos-meridian', 'vharadren', 'calders-run', 'gilded-coast'];
+  const slugs = iosStoreCharacterSlugs(iosStoreCatalogRevision);
+  for (const world of worlds) {
+    assertEquals(slugs.filter(slug => iosStoreCharacter(slug)?.world === world).length, 20);
+  }
+  assertEquals(iosStoreCharacterSlugs('').length, 7);
+  assertEquals(iosStoreCharacter('freya-keller', ''), undefined);
+  assertEquals(iosStoreCharacter('lila-quinn'), undefined);
+});
+
+Deno.test('iOS exposes a selectable meeting place and hides excluded venues in the catalog and prior plans', () => {
+  const cafe = { id: 'cafe', name: 'Station Café', slug: 'station-cafe', description: 'A coffee shop.', possible_activities: ['Coffee'] };
+  const nightclub = { id: 'club', name: 'Reserved lounge', slug: 'circolo-nove', description: 'A quiet room.' };
+  const unsafeCopy = { id: 'house', name: 'Members Club', description: 'A private adult entertainment venue.' };
+  const template = { id: 'freya', slug: 'freya-keller', first_meeting: { location_id: 'cafe', world_id: 'neon', opening_line: 'Private prose' } };
+  const snapshot = {
+    locations: [cafe, nightclub, unsafeCopy],
+    discoverableCharacters: [template],
+    characters: [{ id: 'companion', together_character_templates: template, together_character_versions: { id: 'version' }, current_location_id: 'club' }],
+    sharedPlans: [
+      { id: 'coffee', location_id: 'cafe', character_instance_id: 'companion' },
+      { id: 'late-drinks', location_id: 'club', character_instance_id: 'companion' },
+    ],
+  };
+  const projected = projectIosStoreSnapshot(snapshot);
+  assertEquals((projected.locations as Record<string, unknown>[]).map(row => row.id), ['cafe']);
+  assertEquals((projected.sharedPlans as Record<string, unknown>[]).map(row => row.id), ['coffee']);
+  assertEquals((projected.characters as Record<string, unknown>[])[0]?.current_location_id, null);
+  assertEquals((projected.discoverableCharacters as Record<string, unknown>[])[0]?.first_meeting, { location_id: 'cafe', world_id: 'neon' });
+  assertEquals(projectIosStoreSnapshot(snapshot, '').discoverableCharacters, []);
+  assertEquals(iosStorePlaceAllowed({ name: 'Spa', description: 'Massage and cooldown after skiing.' }), true);
 });
 
 Deno.test('a ready iOS portrait must have its own image approval', () => {

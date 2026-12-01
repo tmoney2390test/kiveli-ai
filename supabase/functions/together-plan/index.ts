@@ -1,5 +1,5 @@
-import { iosStoreEditorialTextAllowed } from '../../../packages/together-domain/src/ios-store-content.ts';
-import { isIosStoreRequest, requireIosStoreConversation, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
+import { iosStorePlaceTextAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';
+import { iosStoreLocationRowAllowed, iosStorePlaceColumns, isIosStoreRequest, requireIosStoreConversation, requireIosStoreInstance, requireIosStorePlace } from '../_shared/ios-store-safety.ts';
 import { z } from 'zod';
 import { resolveQuickPlanTiming } from '../../../packages/together-domain/src/commitments.ts';
 import { authenticated, enforceRateLimit } from '../_shared/context.ts';
@@ -43,23 +43,45 @@ serve(async(request,correlationId)=>{
   await enforceRateLimit(db,user.id,'together_plan',80,3600);
   const input=await parseBody(request,schema);
   const iosStore = isIosStoreRequest(request);
+  const requireVisiblePlan = async (planId: string) => {
+    const { data, error } = await db.from('together_shared_plans')
+      .select('location_id,character_instance_id,title,activity_key,note')
+      .eq('user_id', user.id).eq('id', planId).maybeSingle();
+    if (error) throw new AppError('INTERNAL_ERROR', 'That plan could not be checked.', 503, true);
+    if (!data || !iosStorePlaceTextAllowed(data.title, data.activity_key, data.note)) {
+      throw new AppError('NOT_FOUND', 'That plan is unavailable.', 404);
+    }
+    if (data.location_id) await requireIosStorePlace(db, data.location_id, user.id);
+    if (data.character_instance_id) await requireIosStoreInstance(db, user.id, data.character_instance_id);
+  };
   if (iosStore) {
     if ('characterInstanceId' in input && input.characterInstanceId) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
     if ('sourceConversationId' in input && input.sourceConversationId) await requireIosStoreConversation(db, user.id, input.sourceConversationId);
-    if ('activityKey' in input && !iosStoreEditorialTextAllowed(input.activityKey)) {
-      throw new AppError('PROVIDER_CONTENT_BLOCKED', 'Try a different plan activity.', 422);
+    if (!iosStorePlaceTextAllowed('activityKey' in input && input.activityKey, 'title' in input && input.title, 'note' in input && input.note)) {
+      throw new AppError('PROVIDER_CONTENT_BLOCKED', 'Try different details for this plan.', 422);
     }
+    if ('locationId' in input && input.locationId) await requireIosStorePlace(db, input.locationId, user.id);
+    if ('planId' in input && input.planId) await requireVisiblePlan(input.planId);
+    if ('currentPlanId' in input) await requireVisiblePlan(input.currentPlanId);
   }
   const continuity=await activeContinuity(db,user.id);
   const userTimezone=request.headers.get('x-kivelle-timezone')??'UTC';
   if(input.action==='change_activity')return json({data:await changePlanActivity(db,{...input,userId:user.id,continuityId:continuity.id}),correlationId},200,correlationId);
 
   if(input.action==='list'){
-    let query=db.from('together_shared_plans').select('*,together_locations(id,name,slug),together_plan_attendance(*),together_plan_participant_responses(*),together_missed_plan_resolutions(*)').eq('user_id',user.id).eq('continuity_id',continuity.id).order('starts_at',{ascending:true,nullsFirst:false}).order('created_at');
+    const locationColumns = iosStore ? iosStorePlaceColumns : 'id,name,slug';
+    let query=db.from('together_shared_plans').select(`*,together_locations(${locationColumns}),together_plan_attendance(*),together_plan_participant_responses(*),together_missed_plan_resolutions(*)`).eq('user_id',user.id).eq('continuity_id',continuity.id).order('starts_at',{ascending:true,nullsFirst:false}).order('created_at');
     if(input.characterInstanceId)query=query.contains('participant_instance_ids',[input.characterInstanceId]);
     if(!input.includeCancelled)query=query.neq('status','cancelled');
     const{data,error}=await query;if(error)throw new AppError('INTERNAL_ERROR','Plans could not be loaded.',500,true);
-    return json({data:data??[],correlationId},200,correlationId);
+    const visible = (data ?? []).flatMap(plan => {
+      if (!iosStore) return [plan];
+      const place = plan.together_locations;
+      if ((plan.location_id && (!place || !iosStoreLocationRowAllowed(place, user.id))) ||
+          !iosStorePlaceTextAllowed(plan.title, plan.activity_key, plan.note)) return [];
+      return [{ ...plan, together_locations: place ? { id: place.id, name: place.name, slug: place.slug } : null }];
+    });
+    return json({data:visible,correlationId},200,correlationId);
   }
   if(input.action==='get'){
     const plan=await loadCommitmentState(db,user.id,input.planId) as Record<string,any>;
@@ -173,10 +195,22 @@ serve(async(request,correlationId)=>{
   const timingStartsAt=resolveQuickPlanTiming(input.timingChoice,input.startsAt);
   let result:unknown;
   const targetType=String(payload.targetType??'plan');
+  if (iosStore) {
+    await requireIosStoreInstance(db, user.id, candidate.character_instance_id);
+    for (const locationId of new Set([payload.locationId, payload.proposedLocationId])) {
+      if (typeof locationId === 'string' && locationId) await requireIosStorePlace(db, locationId, user.id);
+    }
+    if (!iosStorePlaceTextAllowed(payload.title, payload.activityKey, payload.proposedActivityKey)) {
+      throw new AppError('NOT_FOUND', 'That suggestion is unavailable.', 404);
+    }
+    const planId = payload.planId ?? payload.targetId;
+    if (targetType !== 'date' && typeof planId === 'string' && planId && !input.planId) await requireVisiblePlan(planId);
+  }
   if(targetType==='date'&&['plan_cancel','cancel_plan','plan_reschedule','reschedule_plan'].includes(candidate.candidate_type)){
     const sessionId=input.planId??String(payload.planId??payload.targetId??'');
     const{data:session}=await db.from('together_date_sessions').select('*,together_date_templates(name,location_id)').eq('id',sessionId).eq('user_id',user.id).eq('continuity_id',continuity.id).eq('character_instance_id',candidate.character_instance_id).maybeSingle();
     if(!session)throw new AppError('NOT_FOUND','That date could not be found.',404);
+    if (iosStore && session.together_date_templates?.location_id) await requireIosStorePlace(db, session.together_date_templates.location_id, user.id);
     if(['plan_cancel','cancel_plan'].includes(candidate.candidate_type)){
       const{data,error}=await db.from('together_date_sessions').update({status:'deferred',scheduled_for:null,updated_at:new Date().toISOString(),state:{...(session.state??{}),cancelledViaChat:true}}).eq('id',session.id).eq('user_id',user.id).select('*').single();if(error)throw new AppError('INTERNAL_ERROR','That date could not be cancelled.',500,true);result=data;
       await writeConversationEvent(db,{userId:user.id,characterInstanceId:candidate.character_instance_id,conversationId:candidate.conversation_id,eventType:'plan_cancelled',entityType:'date_session',entityId:session.id,metadata:{title:session.together_date_templates?.name??'Date',status:'cancelled',commitmentType:'date'}});

@@ -7,17 +7,23 @@ import { ensureCanonicalCompanionInstance } from './canonical-companion-meeting.
 import { applyWorldPulseEditorialCorrections, worldPulseV2EnabledForWorld } from './kivelle-world-pulse-v2.ts';
 import { getActiveConversation } from './together-conversation.ts';
 import { enforceActiveConversationLimit, resolveSubscriptionAccess } from './kivelle-subscription.ts';
+import { requireIosStorePlace } from './ios-store-safety.ts';
+import { iosStorePlaceTextAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';
 
 type Row = Record<string, any>;
 
 export async function requireFreshWorldPulse(input: {
-  db: SupabaseClient; userId: string; continuityId: string; occurrenceId: string; now?: Date;
+  db: SupabaseClient; userId: string; continuityId: string; occurrenceId: string; now?: Date; iosStore?: boolean;
 }): Promise<{ occurrence: Row; participants: Row[]; templates: Map<string, Row> }> {
   const { db } = input;
   const result = await db.from('together_world_pulse_occurrences').select('*')
     .eq('id', input.occurrenceId).eq('status', 'published').maybeSingle();
   if (result.error || !result.data) throw new AppError('NOT_FOUND', 'This World Pulse is unavailable.', 404);
   const [occurrence = result.data as Row] = await applyWorldPulseEditorialCorrections(db, [result.data as Row]);
+  if (input.iosStore) {
+    if (!occurrence.location_id) throw new AppError('NOT_FOUND', 'This World Pulse is unavailable.', 404);
+    await requireIosStorePlace(db, String(occurrence.location_id));
+  }
   if (!await worldPulseV2EnabledForWorld(db, String(occurrence.world_id)))
     throw new AppError('NOT_FOUND', 'This World Pulse is unavailable.', 404);
   if (!worldPulseIsDiscoverable(String(occurrence.occurred_at), (input.now ?? new Date()).toISOString())) {
@@ -75,13 +81,16 @@ export async function ensurePulseInstance(input: {
 
 export async function openDirectFromWorldPulse(input: {
   db: SupabaseClient; userId: string; continuityId: string;
-  occurrenceId: string; characterTemplateId: string; requestId: string;
+  occurrenceId: string; characterTemplateId: string; requestId: string; iosStore?: boolean;
 }): Promise<{ conversation: Row; characterInstanceId: string; characterHandle: string; draft: string; occurrenceId: string }> {
   const { db } = input;
   const { occurrence, participants, templates } = await requireFreshWorldPulse(input);
   const participant = participants.find((item) => item.character_template_id === input.characterTemplateId);
   const template = templates.get(input.characterTemplateId);
   if (!participant || !template) throw new AppError('VALIDATION_FAILED', 'Choose a participant in this World Pulse.', 400);
+  if (input.iosStore && !iosStorePlaceTextAllowed(participant.default_direct_message_snapshot)) {
+    throw new AppError('NOT_FOUND', 'This World Pulse is unavailable.', 404);
+  }
   const existing = await db.from('together_character_instances').select('id,life_state')
     .eq('user_id', input.userId).eq('continuity_id', input.continuityId)
     .eq('character_template_id', template.id).maybeSingle();

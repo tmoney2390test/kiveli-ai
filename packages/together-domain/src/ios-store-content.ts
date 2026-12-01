@@ -1,17 +1,15 @@
-/** Editorial roster for iOS. New characters must be reviewed before inclusion. */
-export const iosStoreCharacters = {
-  'amara-okafor': { world: 'juniper-city', biography: 'Amara is a corporate attorney who makes time for galleries and good coffee. She remembers small details and appreciates people who say what they mean.' },
-  'hana-petrov': { world: 'eos-meridian', biography: 'Hana works in research on Eos Meridian. She likes working through a tricky problem, and a swim helps her clear her head after a long day in the lab.' },
-  'liora-haddad': { world: 'eos-meridian', biography: 'Liora works with the plants that keep Eos Meridian green. She knows which trees are ready to pick and usually has a small project on the go.' },
-  'owen-calder': { world: 'eos-meridian', biography: 'Owen enjoys practical work and conversation. He is the sort of person who takes a minute to help when he sees someone stuck.' },
-  'rafael-costa': { world: 'eos-meridian', biography: 'Rafael is curious about how things work. He enjoys a good story and likes hearing what brought people to the station.' },
-  'marco-de-santis': { world: 'port-vervelle', biography: 'Marco knows Port Vervelle well, especially the quieter streets near the water. He likes talking about the old buildings and the people who care for them.' },
-  'sofia-bellini': { world: 'port-vervelle', biography: 'Sofia spends a lot of time in the kitchen and always notices what is in season. She likes showing people how to make something they can cook again at home.' },
-} as const;
+import { iosStoreCharacters, legacyIosStoreCharacterSlugs } from './ios-store-roster.ts';
 
-export function iosStoreCharacter(slug: unknown) {
+export const iosStoreCatalogRevision = '2';
+
+export function iosStoreCharacterSlugs(catalogRevision: string): string[] {
+  return catalogRevision === iosStoreCatalogRevision ? Object.keys(iosStoreCharacters) : [...legacyIosStoreCharacterSlugs];
+}
+
+export function iosStoreCharacter(slug: unknown, catalogRevision = iosStoreCatalogRevision) {
   if (typeof slug !== 'string' || !Object.hasOwn(iosStoreCharacters, slug)) return undefined;
-  return iosStoreCharacters[slug as keyof typeof iosStoreCharacters];
+  if (catalogRevision !== iosStoreCatalogRevision && !legacyIosStoreCharacterSlugs.has(slug)) return undefined;
+  return iosStoreCharacters[slug];
 }
 
 export const iosStoreModerationVersion = 'ios-store-text-v1';
