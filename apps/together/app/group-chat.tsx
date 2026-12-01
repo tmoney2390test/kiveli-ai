@@ -338,7 +338,7 @@ export default function GroupChatScreen() {
   const pendingDialogue=params.id?pendingDialogues[params.id]:undefined;
   const messageRewrite=useMessageRewrite({profile:snapshot?.profile,userId:session?.user.id,conversation:detail?.conversation,messages:detail?.messages??[],pending:sending||Boolean(pendingDialogue),onMessage:(message)=>setDetail(current=>current?{...current,messages:reconcileMessages(current.messages,[message])}:current),onError:setError,onFinished:()=>{void refresh();}});
   const replyPending=sending||Boolean(pendingDialogue)||messageRewrite.busy;
-  const photoSharingEntitled=snapshot?.entitlements?.entitlement_keys?.includes("photo_sharing")===true;
+  const photoSharingEntitled=Platform.OS !== 'ios' && snapshot?.entitlements?.entitlement_keys?.includes("photo_sharing")===true;
   const dailyMessageExhausted=isDailyMessageAllowanceExhausted(snapshot?.dailyMessageAllowance);
   const subscriptionReturnTo=params.id?`/group-chat?id=${encodeURIComponent(params.id)}`:"/messages";
   const creditsSubscriptionHref=subscriptionHref({intent:"credits",returnTo:subscriptionReturnTo});
@@ -1344,6 +1344,7 @@ export default function GroupChatScreen() {
   };
   const requestSharePhoto=(source:"camera"|"library")=>handlePhotoSharingTap(photoSharingEntitled,{openPicker:()=>void choosePhoto(source),openPaywall:()=>{setShowPhotoMenu(false);setShowPhotoPaywall(true);}});
   const openPhotoMenu = () => {
+    if (Platform.OS === 'ios') return;
     if (!detail) return;
     const preferred = manualSpeaker &&
         detail.participants.some((item) =>

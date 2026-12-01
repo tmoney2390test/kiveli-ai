@@ -1,3 +1,8 @@
+import { iosStoreModerationVersion } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { isIosStoreRequest, requireIosStoreInstance, requireIosStoreText } from '../_shared/ios-store-safety.ts';
+import { ConfiguredModerationProvider as IosMemoryModerationProvider } from '../_shared/together-ai.ts';
+
+const iosMemoryModeration = new IosMemoryModerationProvider();
 import { loadCharacterBlueprint } from '../_shared/character-blueprint.ts';
 import { z } from "zod";
 import { authenticated, enforceRateLimit } from "../_shared/context.ts";
@@ -124,6 +129,12 @@ serve(async (request, correlationId) => {
   await enforceRateLimit(db, user.id, "together_memory", 180, 3600);
   const input = await parseBody(request, schema),
     continuity = await activeContinuity(db, user.id);
+  const iosStore = isIosStoreRequest(request);
+  if (iosStore && 'characterInstanceId' in input && input.characterInstanceId) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+  if (iosStore && ['character_blueprint', 'history', 'restore'].includes(input.action)) throw new AppError('FORBIDDEN', 'This memory view is unavailable on iOS.', 403);
+  const approveIosMemory = async (text: string) => {
+    if (iosStore) requireIosStoreText(await iosMemoryModeration.check(text, { db, userId: user.id }));
+  };
   let adultAccessPromise: Promise<boolean> | undefined;
   const authorizedWebAdult = () => {
     adultAccessPromise ??= resolveAdultAccess(request, user, db).then((access) => access.authorized_web_adult);
@@ -189,7 +200,7 @@ serve(async (request, correlationId) => {
           : input.limit + 1,
       }),
       !input.cursor && input.includeSummary && access.maxInsights &&
-          !input.privacyMode
+          !input.privacyMode && !iosStore
         ? loadMaxInsights(db, user.id, continuity.id, companion.id)
         : Promise.resolve(null),
     ]);
@@ -205,8 +216,16 @@ serve(async (request, correlationId) => {
     const safeIds=rawPageRows.map((row)=>String(row.id));
     const safePolicyResult=safeIds.length?await db.from('together_memories').select('id,content_rating,visibility_scope,moderation_version,source_message_id').eq('user_id',user.id).in('id',safeIds):{data:[],error:null};
     if(safePolicyResult.error)throw new AppError('INTERNAL_ERROR','Memories could not be loaded.',500,true);
-    const visibleIds=new Set((safePolicyResult.data??[]).filter((row)=>canViewMemory(row,allowAdult)).map((row)=>String(row.id)));
-    const visibleRows = rawPageRows.filter((row)=>visibleIds.has(String(row.id)));
+    const visibleIds=new Set((safePolicyResult.data??[]).filter(row => canViewMemory(row, allowAdult) && (!iosStore || row.moderation_version === iosStoreModerationVersion)).map((row)=>String(row.id)));
+    const eligibleRows = rawPageRows.filter(row => visibleIds.has(String(row.id)));
+    // Legacy web edits and background extraction can inherit the source label.
+    // Check the actual memory text before displaying it in the iOS journal.
+    const visibleRows = iosStore
+      ? (await Promise.all(eligibleRows.slice(0, 20).map(async row => {
+        try { await approveIosMemory(String(row.canonical_text ?? '')); return row; }
+        catch { return null; }
+      }))).filter((row): row is Row => row !== null)
+      : eligibleRows;
     const pageRows = visibleRows.filter((row)=>matchesOverviewCategory(row, input.category)),
       needsKindFilter = input.category === "core_rules" || input.category === "additional",
       hasMore = needsKindFilter
@@ -360,6 +379,7 @@ serve(async (request, correlationId) => {
       canonicalText = canonicalMemoryTextFromUserInput(input.text),
       now = new Date().toISOString(),
       key = crypto.randomUUID();
+    await approveIosMemory(canonicalText);
     const persona = authored.kind === "about" && input.personaId
       ? await loadOwnedPersona(db, user.id, input.personaId)
       : null;
@@ -393,7 +413,7 @@ serve(async (request, correlationId) => {
       },
       content_rating:'safe',
       visibility_scope:'all',
-      moderation_version:'manual-memory-v1',
+      moderation_version:iosStore ? iosStoreModerationVersion : 'manual-memory-v1',
       updated_at: now,
     }).select("*").single();
     if (memoryCapacityError(error)) throw memoryCapacityAppError(error);
@@ -491,6 +511,7 @@ serve(async (request, correlationId) => {
         characterName: companion.name,
       }),
       now = new Date().toISOString();
+    await approveIosMemory(authored.canonicalText);
     const { data, error } = await db.from("together_memories").upsert({
       user_id: user.id,
       continuity_id: continuity.id,
@@ -511,6 +532,7 @@ serve(async (request, correlationId) => {
       valid_from: message.created_at ?? now,
       valid_to: null,
       metadata: { manual: true, originalRole: message.role },
+      ...(iosStore ? { visibility_scope: 'all', content_rating: 'safe', moderation_version: iosStoreModerationVersion } : {}),
       updated_at: now,
     }, { onConflict: "character_instance_id,dedupe_key" }).select("*").single();
     if (memoryCapacityError(error)) throw memoryCapacityAppError(error);
@@ -681,7 +703,9 @@ serve(async (request, correlationId) => {
     "active",
     allowAdult,
   );
+  if (iosStore && input.action !== 'forget') await approveIosMemory(String(existing.canonical_text ?? ''));
   if (input.action === "edit") {
+    await approveIosMemory(canonicalMemoryTextFromUserInput(input.text));
     return await replaceMemory(
       db,
       user.id,

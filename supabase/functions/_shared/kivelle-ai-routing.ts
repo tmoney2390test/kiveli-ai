@@ -16,7 +16,9 @@ export function configuredDialogueProviders(){return{
 };}
 
 export function resolveDialogueRouting(input:{message:string;recentTurns?:Array<{role:string;content:string}>;routingHistory?:unknown[];requestedMode?:DialogueContentMode;ageVerified:boolean;adultAuthorized?:boolean;characterAge?:number|null;relationshipAllowsExplicit?:boolean;photoRequest?:boolean;photoAdultRequest?:boolean;photoSafetyBlocked?:boolean;adultAttachment?:boolean;continuationFromExplicit?:boolean;clientSurface?:string;moderation?:NormalizedModerationResult}):DialogueRoutingDecision{
-  const requestedMode:DialogueContentMode=input.adultAuthorized&&input.requestedMode==='explicit'?'explicit':input.requestedMode==='romance'?'romance':'mature';
+  const iosStore = input.clientSurface === 'ios';
+  const configured = configuredDialogueProviders();
+  const requestedMode:DialogueContentMode=iosStore ? input.requestedMode === 'standard' ? 'standard' : 'romance' : input.adultAuthorized&&input.requestedMode==='explicit'?'explicit':input.requestedMode==='romance'?'romance':'mature';
   const freshClassification=classifyDialogueContent({message:input.message,requestedMode,moderation:input.moderation});
   // An attachment must never override a fresh safety block on its caption.
   const classification=freshClassification==='hard_block'?'hard_block':input.continuationFromExplicit&&input.adultAuthorized?'explicit_adult':input.adultAttachment&&input.adultAuthorized?'explicit_adult':classifyDialogueContent({message:input.message,recentTurns:input.recentTurns,requestedMode,moderation:input.moderation});
@@ -35,7 +37,7 @@ export function resolveDialogueRouting(input:{message:string;recentTurns?:Array<
     : adultRequest
     ? Boolean(input.adultAuthorized&&input.ageVerified)
     : input.ageVerified;
-  return useDeepSeekAdultModel({...routeKivelleDialogue({classification,requestedMode,ageVerified:routeAgeVerified,characterAge:input.characterAge,relationshipAllowsExplicit:input.relationshipAllowsExplicit,photoRequest:input.photoRequest,photoAdultRequest:input.photoAdultRequest,photoSafetyBlocked:input.photoSafetyBlocked,adultContextCarryover:carryoverTurnsRemaining>0,fictionalViolenceToAdultProvider:input.clientSurface==='web'?true:input.clientSurface?false:undefined,providers:configuredDialogueProviders()}),adultRouting,carryoverTurnsRemaining});
+  return useDeepSeekAdultModel({...routeKivelleDialogue({classification,requestedMode,ageVerified:routeAgeVerified,characterAge:input.characterAge,relationshipAllowsExplicit:input.relationshipAllowsExplicit,photoRequest:input.photoRequest,photoAdultRequest:input.photoAdultRequest,photoSafetyBlocked:input.photoSafetyBlocked,adultContextCarryover:carryoverTurnsRemaining>0,fictionalViolenceToAdultProvider:input.clientSurface==='web'?true:input.clientSurface?false:undefined,providers:iosStore ? {...configured,xai:false,xaiEnabled:false,xaiExplicitEnabled:false} : configured}),adultRouting,carryoverTurnsRemaining});
 }
 
 function enabled(name:string):boolean{return Deno.env.get(name)?.trim().toLowerCase()==='true';}

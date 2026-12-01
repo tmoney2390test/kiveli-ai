@@ -69,6 +69,8 @@ jobs:
         run: deno test --allow-env --no-lock --unstable-sloppy-imports --config supabase/functions/deno.json supabase/functions/_shared/kivelle-venice-test_test.ts supabase/functions/_shared/kivelle-venice-dialogue_test.ts supabase/functions/_shared/kivelle-wavespeed-dialogue_test.ts
       - name: Dialogue routing continuity regressions
         run: deno test --allow-env --no-lock --unstable-sloppy-imports --config supabase/functions/deno.json supabase/functions/_shared/kivelle-ai-routing.test.ts supabase/functions/_shared/kivelle-routing-history.test.ts
+      - name: iOS Store content regressions
+        run: deno test --allow-env --no-lock --unstable-sloppy-imports --config supabase/functions/deno.json supabase/functions/_shared/ios-store-safety.test.ts supabase/functions/_shared/ios-explicit-dialogue-control.test.ts
       - name: Apple review recovery regressions
         run: deno test --allow-env --no-lock --unstable-sloppy-imports --config supabase/functions/deno.json supabase/functions/_shared/kivelle-ai-consent.test.ts supabase/functions/_shared/kivelle-apple-auth.test.ts supabase/functions/_shared/revenuecat.test.ts supabase/functions/_shared/kivelle-account-lifecycle.test.ts supabase/functions/_shared/private-adult-text-policy.test.ts supabase/functions/_shared/web-adult-access.test.ts
       - name: Subscription renewal access regressions

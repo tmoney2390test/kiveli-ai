@@ -1,3 +1,14 @@
+import { iosStoreCharacter, iosStoreEditorialTextAllowed } from '../../../packages/together-domain/src/ios-store-content.ts';
+import type { WorldPulseV2Event } from '../../../packages/together-domain/src/world-pulse-v2.ts';
+import { isIosStoreRequest } from '../_shared/ios-store-safety.ts';
+import { AppError } from '../_shared/types.ts';
+
+function projectIosPulse<T extends WorldPulseV2Event>(event: T): T | null {
+  if (!iosStoreEditorialTextAllowed(event.title, event.feedSummary, event.location.name)) return null;
+  return { ...event, participants: event.participants.filter(person =>
+    iosStoreCharacter(person.slug) && iosStoreEditorialTextAllowed(person.roleLabel)
+  ) };
+}
 import { z } from 'zod';
 import { authenticated, enforceRateLimit } from '../_shared/context.ts';
 import { json, serve } from '../_shared/http.ts';
@@ -13,6 +24,7 @@ serve(async(request,correlationId)=>{
   if(request.method!=='GET')return json({error:{code:'METHOD_NOT_ALLOWED',message:'Use GET.',correlationId}},405,correlationId);
   const{user,db}=await authenticated(request);await enforceRateLimit(db,user.id,'together_world_pulse',180,3600);
   const url=new URL(request.url),parsed=querySchema.parse({worldId:url.searchParams.get('worldId')??undefined,eventId:url.searchParams.get('eventId')??undefined,conversationId:url.searchParams.get('conversationId')??undefined});
+  const iosStore = isIosStoreRequest(request);
   const [continuity,requestedWorld,profileResult]=await Promise.all([
     activeContinuity(db,user.id),
     parsed.worldId?db.from('together_worlds').select('id,published,metadata').eq('id',parsed.worldId).maybeSingle():Promise.resolve(null),
@@ -21,11 +33,29 @@ serve(async(request,correlationId)=>{
   if(!continuity)return json({data:{worldId:null,events:[],items:[],generatedAt:new Date().toISOString()},correlationId},200,correlationId);
   if(parsed.conversationId){
     const label=worldPulseV2Enabled()?await loadWorldPulseV2ConversationLabel({db,userId:user.id,continuityId:String(continuity.id),conversationId:parsed.conversationId}):null;
-    return json({data:{version:2,serverNow:new Date().toISOString(),label},correlationId},200,correlationId);
+    return json({data:{version:2,serverNow:new Date().toISOString(),label:iosStore ? null : label},correlationId},200,correlationId);
   }
   if(worldPulseV2Enabled()&&parsed.eventId){
     const detail=await loadWorldPulseV2Detail({db,occurrenceId:parsed.eventId,userId:user.id,continuityId:String(continuity.id)});
-    return json({data:detail,correlationId},200,correlationId);
+    if (!iosStore) return json({data:detail,correlationId},200,correlationId);
+    const event = projectIosPulse(detail.event);
+    if (!event || !iosStoreEditorialTextAllowed(detail.event.detailBody)) {
+      throw new AppError('NOT_FOUND', 'This event is unavailable.', 404);
+    }
+    const approvedIds = new Set(event.participants.map(person => person.characterTemplateId));
+    const direct = Object.fromEntries(Object.entries(detail.event.directMessages).filter(([id, message]) =>
+      approvedIds.has(id) && iosStoreEditorialTextAllowed(message)
+    ));
+    const allowedActions = {
+      directCharacterTemplateIds: detail.event.allowedActions.directCharacterTemplateIds.filter(id => approvedIds.has(id)),
+      group: detail.event.allowedActions.group && event.participants.length === detail.event.participants.length
+        && iosStoreEditorialTextAllowed(detail.event.groupMessage),
+      groupLocked: false,
+    };
+    return json({ data: { ...detail, event: {
+      ...event, userVisibleFacts: event.userVisibleFacts.filter(fact => iosStoreEditorialTextAllowed(fact.text)),
+      directMessages: direct, groupMessage: allowedActions.group ? event.groupMessage : null, allowedActions,
+    } }, correlationId }, 200, correlationId);
   }
   let worldId=parsed.worldId;
   if(worldId&&(!requestedWorld?.data||!isWorldCatalogVisible(requestedWorld.data)))worldId=undefined;
@@ -36,7 +66,8 @@ serve(async(request,correlationId)=>{
     const pulse=await loadWorldPulseV2({db,worldId,userId:user.id,continuityId:String(continuity.id)});
     // Installed native builds predating V2 still read `items` on Home. Keep
     // their Around Town contract while newer clients use the rich V2 events.
-    return json({data:{...pulse,items:worldPulseV2LegacyItems(pulse.events)},correlationId},200,correlationId);
+    const events = iosStore ? pulse.events.map(projectIosPulse).filter(event => event !== null) : pulse.events;
+    return json({data:{...pulse,events,items:worldPulseV2LegacyItems(events)},correlationId},200,correlationId);
   }
   const timezone=String(profileResult.data?.experience_timezone??request.headers.get('x-kivelle-timezone')??'UTC');
   const pulse=await loadAroundTown({db,userId:user.id,continuityId:String(continuity.id),worldId,timezone,limit:8,refreshInBackground:(task)=>{
@@ -44,5 +75,6 @@ serve(async(request,correlationId)=>{
     if(runtime)runtime.waitUntil(task);
     else void task;
   }});
-  return json({data:{worldId,...pulse,generatedAt:new Date().toISOString()},correlationId},200,correlationId);
+  const payload = iosStore ? { ...pulse, items: pulse.items.filter(item => iosStoreEditorialTextAllowed(item.title, item.summary)).map(item => ({...item, participantNames: [], participantCharacterInstanceIds: []})) } : pulse;
+  return json({data:{worldId,...payload,generatedAt:new Date().toISOString()},correlationId},200,correlationId);
 });

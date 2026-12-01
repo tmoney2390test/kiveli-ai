@@ -1,3 +1,5 @@
+import { iosStoreEditorialTextAllowed } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { isIosStoreRequest, requireIosStoreConversation, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
 import { z } from 'zod';
 import { resolveQuickPlanTiming } from '../../../packages/together-domain/src/commitments.ts';
 import { authenticated, enforceRateLimit } from '../_shared/context.ts';
@@ -40,6 +42,14 @@ serve(async(request,correlationId)=>{
   const{user,db}=await authenticated(request);
   await enforceRateLimit(db,user.id,'together_plan',80,3600);
   const input=await parseBody(request,schema);
+  const iosStore = isIosStoreRequest(request);
+  if (iosStore) {
+    if ('characterInstanceId' in input && input.characterInstanceId) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+    if ('sourceConversationId' in input && input.sourceConversationId) await requireIosStoreConversation(db, user.id, input.sourceConversationId);
+    if ('activityKey' in input && !iosStoreEditorialTextAllowed(input.activityKey)) {
+      throw new AppError('PROVIDER_CONTENT_BLOCKED', 'Try a different plan activity.', 422);
+    }
+  }
   const continuity=await activeContinuity(db,user.id);
   const userTimezone=request.headers.get('x-kivelle-timezone')??'UTC';
   if(input.action==='change_activity')return json({data:await changePlanActivity(db,{...input,userId:user.id,continuityId:continuity.id}),correlationId},200,correlationId);
@@ -53,7 +63,7 @@ serve(async(request,correlationId)=>{
   }
   if(input.action==='get'){
     const plan=await loadCommitmentState(db,user.id,input.planId) as Record<string,any>;
-    const history=String(plan.status)==='completed'?await loadPlanHistory({db,userId:user.id,continuityId:continuity.id,plan}):undefined;
+    const history=!iosStore && String(plan.status)==='completed'?await loadPlanHistory({db,userId:user.id,continuityId:continuity.id,plan}):undefined;
     return json({data:{...plan,...(history?{history}:{})},correlationId},200,correlationId);
   }
   if(input.action==='join')return json({data:await joinCommitment(db,{userId:user.id,continuityId:continuity.id,characterInstanceId:input.characterInstanceId,planId:input.planId,requestId:input.requestId,source:input.pauseScenario?'scenario_confirmed':'app'}),correlationId},200,correlationId);

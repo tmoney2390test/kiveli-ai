@@ -22,7 +22,7 @@ Deno.test('Ops control read fails closed when the table is unavailable', async (
   assertEquals(await readIosExplicitDialogueControl(db), { enabled: false, available: false, updatedAt: null });
 });
 
-Deno.test('a saved explicit preference produces only mature iOS dialogue while the control is off', () => {
+Deno.test('a saved explicit preference produces only non-explicit romance on iOS while the control is off', () => {
   const access: AdultAccessContext = {
     premium_access: true, adult_eligible: true, adult_mode_enabled: false,
     client_surface: 'ios', adult_generation_enabled: false, authorized_web_adult: false,
@@ -34,6 +34,6 @@ Deno.test('a saved explicit preference produces only mature iOS dialogue while t
     access, requestedMode: 'explicit', conversationMode: 'direct', safetyAllowed: true,
     participants: [{ id: 'adult', together_character_templates: { age: 28, description: 'An adult artist.' }, together_character_versions: {} }],
   });
-  assertEquals(result.effectiveMode, 'mature');
+  assertEquals(result.effectiveMode, 'romance');
   assertEquals(result.rollout.generationAllowed, false);
 });

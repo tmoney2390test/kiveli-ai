@@ -1,3 +1,4 @@
+import { enforceIosStoreEndpoint } from './ios-store-safety.ts';
 import { AppError } from './types.ts';
 import { normalizeCorrelationId } from '../../../packages/together-domain/src/security.ts';
 
@@ -42,6 +43,9 @@ export function serve(handler: (request: Request, correlationId: string) => Prom
   Deno.serve(async (request) => {
     const correlationId = normalizeCorrelationId(request.headers.get('x-correlation-id'));
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: corsHeaders });
-    try { return await handler(request, correlationId); } catch (error) { return errorResponse(error, correlationId); }
+    try {
+      enforceIosStoreEndpoint(request);
+      return await handler(request, correlationId);
+    } catch (error) { return errorResponse(error, correlationId); }
   });
 }

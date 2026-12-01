@@ -1,3 +1,10 @@
+import { iosStoreImageApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { requireIosStoreConversation, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
+
+const iosStoreMediaActions = new Set([
+  'request', 'status', 'batch_status', 'list_recent', 'list_library', 'list_conversation_gallery',
+  'feedback', 'remove', 'preferences',
+]);
 import { imagePreviewUrl, signImagePreviews } from '../_shared/media-image-previews.ts';
 import { withMediaProgress } from '../_shared/media-progress.ts';
 import { assertPhotoRequestAllowed } from '../_shared/photo-request-policy.ts';
@@ -93,13 +100,23 @@ serve(async(request,correlationId)=>{
   const {user,db}=await authenticated(request);
   const adultAccess=await resolveAdultAccess(request,user,db);
   const input=await parseBody(request,schema);
+  const iosStore = adultAccess.client_surface === 'ios';
+  if (iosStore && !iosStoreMediaActions.has(input.action)) {
+    throw new AppError('FORBIDDEN', 'Only moderated companion photos are available in the iOS app.', 403);
+  }
+  if (iosStore && 'characterInstanceId' in input && input.characterInstanceId) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+  if (iosStore && 'conversationId' in input && input.conversationId) await requireIosStoreConversation(db, user.id, input.conversationId);
+  if (iosStore && input.action === 'request') {
+    input.requestText = 'Take a friendly, fully clothed, waist-up portrait in everyday attire with a relaxed smile.';
+    input.messageId = undefined;
+  }
   if(['request','accept_offer','retry','edit','animate','video_direct_generate','enhance_video_prompt'].includes(input.action))await requireAiDataConsent(db,user.id);
   if(input.action==='request'){
     await requireInstanceInActiveContinuity(db,user.id,input.characterInstanceId);
     await enforceRateLimit(db,user.id,'together_media_request',15,86400);
     await requireModeratedAdultMediaInput(input.requestText,adultAccess,{db,userId:user.id,characterInstanceId:input.characterInstanceId,conversationId:input.conversationId,correlationId});
     const requestId=input.idempotencyKey??crypto.randomUUID();
-    const media=await queueMediaRequest(db,{userId:user.id,characterInstanceId:input.characterInstanceId,source:'user_request',conversationId:input.conversationId,messageId:input.messageId,requestText:input.requestText,idempotencyKey:requestId,force:true,adultPipelineAuthorized:adultAccess.authorized_web_adult,adultWebSessionId:adultAccess.web_session_id});
+    const media=await queueMediaRequest(db,{userId:user.id,characterInstanceId:input.characterInstanceId,source:'user_request',conversationId:input.conversationId,messageId:input.messageId,requestText:input.requestText,idempotencyKey:requestId,force:true,iosStorePhoto:iosStore,adultPipelineAuthorized:adultAccess.authorized_web_adult,adultWebSessionId:adultAccess.web_session_id});
     if(media&&media.status==='queued')waitUntil(kickMediaDispatcher());
     const subscription=await resolveSubscriptionState(db,user.id);
     const metadata=(media?.metadata??{}) as Record<string,unknown>;
@@ -249,7 +266,7 @@ serve(async(request,correlationId)=>{
     const fetchLimit=Math.min(240,input.limit+25),[mediaResult,attachmentResult]=await Promise.all([mediaQuery.order('created_at',{ascending:false}).limit(fetchLimit),attachmentQuery.order('created_at',{ascending:false}).limit(fetchLimit)]);
     if(mediaResult.error||attachmentResult.error)throw new AppError('INTERNAL_ERROR','Conversation media could not be loaded.',500,true);
     const mediaRows=(mediaResult.data??[]).filter((row)=>row.metadata?.hiddenIntermediate!==true).slice(0,input.limit),posterRows=await loadVideoPosterRows(db,user.id,String(continuity.id),mediaRows,adultAccess),media=await signMediaRows(request,db,user.id,adultAccess,[...mediaRows,...posterRows]);
-    const attachments=await signGalleryAttachments(request,db,user.id,adultAccess,(attachmentResult.data??[]).slice(0,input.limit));
+    const attachments=iosStore ? [] : await signGalleryAttachments(request,db,user.id,adultAccess,(attachmentResult.data??[]).slice(0,input.limit));
     return json({data:{media,attachments,hasMore:Number(mediaResult.data?.length??0)>input.limit||Number(attachmentResult.data?.length??0)>input.limit},correlationId},200,correlationId);
   }
   if(input.action==='batch_status'){
@@ -262,7 +279,7 @@ serve(async(request,correlationId)=>{
     return json({data:{media:await signMediaRows(request,db,user.id,adultAccess,rows??[])},correlationId},200,correlationId);
   }
   const continuity=await activeContinuity(db,user.id),targetMediaId='sourceMediaId' in input?input.sourceMediaId:input.mediaId,{data:media}=await db.from('together_generated_media').select('*').eq('id',targetMediaId).eq('user_id',user.id).eq('continuity_id',continuity.id).maybeSingle();
-  if(!media)throw new AppError('NOT_FOUND','That photo is unavailable.',404);
+  if(!media || (iosStore && !isIosStoreMediaRow(media))) throw new AppError('NOT_FOUND','That photo is unavailable.',404);
   const restricted=media.visibility_scope!=='all'||!['safe','suggestive'].includes(String(media.content_rating??''));
   if(restricted&&!adultAccess.authorized_web_adult&&input.action!=='remove')throw new AppError('NOT_FOUND','That photo is unavailable.',404);
   if(input.action==='edit'){
@@ -386,7 +403,13 @@ serve(async(request,correlationId)=>{
   return json({data:{removed:true},correlationId},200,correlationId);
 });
 
+function isIosStoreMediaRow(row: Record<string, any>): boolean {
+  return row.media_type === 'image' && row.metadata?.iosStorePhoto === true &&
+    (row.status !== 'ready' || iosStoreImageApproved(row));
+}
+
 async function signMediaRows(request:Request,db:any,userId:string,access:AdultAccessContext,rows:Array<Record<string,any>>){
+  if (access.client_surface === 'ios') rows = rows.filter(isIosStoreMediaRow);
   rows=rows.filter((row)=>row.metadata?.hiddenIntermediate!==true||row.metadata?.galleryPosterOnly===true);
   rows=await withMediaProgress(db,userId,rows);
   const ordinary=rows.filter((row)=>row.visibility_scope==='all'&&['safe','suggestive'].includes(String(row.content_rating??''))),paths=[...new Set(ordinary.filter((row)=>row.status==='ready'&&typeof row.storage_path==='string'&&row.storage_path).map((row)=>String(row.storage_path)))];

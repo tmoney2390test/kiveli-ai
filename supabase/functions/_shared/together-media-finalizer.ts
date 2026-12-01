@@ -1,3 +1,4 @@
+import { checkIosStoreImage, iosStoreImageModerationVersion } from './ios-store-image.ts';
 import {requireAiDataConsent} from './kivelle-ai-consent.ts';
 import type{SupabaseClient}from'@supabase/supabase-js';
 import{AppError}from'./types.ts';
@@ -79,6 +80,20 @@ async function finalizeProviderMediaClaimed(db:SupabaseClient,input:{jobId:strin
 
   const downloaded=input.result.bytes?{bytes:input.result.bytes,contentType:input.result.contentType??defaultContentType(String(media.media_type))}:await downloadProviderOutput(String(input.result.outputUrl??''),String(media.media_type));
   validateOutput(downloaded.bytes,downloaded.contentType,String(media.media_type));
+  const iosStorePhoto = mediaMetadata.iosStorePhoto === true;
+  if (iosStorePhoto) {
+    const eligible = media.media_type === 'image' && media.content_level === 'standard' && media.visibility_scope === 'all';
+    const verdict = eligible ? await checkIosStoreImage(downloaded.bytes, downloaded.contentType) : 'blocked';
+    if (verdict !== 'approved') {
+      await failProviderMedia(db, {
+        jobId: input.jobId,
+        failureCode: verdict === 'unavailable' ? 'ios_photo_safety_unavailable' : 'ios_photo_content_blocked',
+        failureReasonSafe: 'The photo could not be safely verified. Any credits used were returned.',
+      });
+      const { data: failed } = await db.from('together_generated_media').select('*').eq('id', media.id).maybeSingle();
+      return (failed ?? media) as Record<string, unknown>;
+    }
+  }
   const isVideo=String(media.media_type)==='video',providerAudioBehavior=isVideo?detectActualVideoAudioBehavior(downloaded.bytes,downloaded.contentType):null,soundRequested=media.sound_requested===true;
   const videoQuality=isVideo?await gateGeneratedVideoQuality(db,job,media,downloaded):{action:'accept' as const,reasonCodes:[],metadata:{},verificationUnavailable:false};
   if(videoQuality.action==='reject'){
@@ -104,6 +119,7 @@ async function finalizeProviderMediaClaimed(db:SupabaseClient,input:{jobId:strin
   const now=new Date().toISOString(),metadata=(media.metadata??{}) as Record<string,unknown>;
   const safeProviderMetadata={model:input.result.model,estimatedCost:input.result.estimatedCost??null,generationMs:input.result.generationMs??null,...videoQuality.metadata,...sanitizeProviderMetadata(input.result.providerMetadata??{}),...sanitizeProviderMetadata(input.providerStatus??{})};
   const{data:updated,error:updateError}=await db.from('together_generated_media').update({
+    ...(iosStorePhoto ? { moderation_version: iosStoreImageModerationVersion } : {}),
     status:'ready',storage_path:storagePath,content_type:downloaded.contentType,byte_size:deliveryBytes.byteLength,
     width:input.result.width??dimensions?.width??media.width??null,height:input.result.height??dimensions?.height??media.height??null,duration_ms:input.result.durationMs??media.duration_ms??null,actual_audio_behavior:actualAudioBehavior,audio_stream_detected:providerAudioBehavior==='has_audio',audio_stripped:audioStrip.stripped,final_sound_present:finalSoundPresent,
     provider:String(job.provider),provider_request_id:String(selectedGroupDetailRetry?input.result.providerRequestId:job.provider_request_id??input.result.providerRequestId??'')||null,

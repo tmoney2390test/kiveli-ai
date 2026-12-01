@@ -1,3 +1,4 @@
+import { iosCompanionPortrait } from '../lib/iosCompanionPortraits';
 import { useTogether } from '../store/useTogether';
 import { CatalogImage as Image } from './CatalogImage';
 import { catalogThumbnail } from '../catalogArtwork';
@@ -18,6 +19,7 @@ import { naturalizeCharacterActivity } from '@together/domain/src/character-lang
 const portraitStyles=StyleSheet.create({avatarFallback:{alignItems:'center',justifyContent:'center',backgroundColor:colors.elevated,overflow:'hidden'},avatarInitial:{fontFamily:typography.display,color:colors.text},heroFallback:{alignItems:'center',justifyContent:'center',backgroundColor:'#30203B'},heroFallbackInitial:{fontFamily:typography.display,fontSize:128,color:'rgba(248,241,234,.32)'}});
 
 export function resolveCharacterPortraitSource(template?:CharacterTemplate,version?:CharacterVersion,slug?:string):ImageSource|number|undefined{
+  if (Platform.OS === 'ios') return iosCompanionPortrait(template?.slug ?? slug);
   const key=version?.portrait_asset_key||template?.slug||slug;
   const packaged=key?characterAssets[key]??characterAssets[template?.slug??slug??'']:undefined;
   // Official companions ship with a stable portrait. Prefer it over an expired

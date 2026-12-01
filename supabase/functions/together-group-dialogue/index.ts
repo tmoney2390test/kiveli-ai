@@ -1,3 +1,5 @@
+import { iosStoreEditorialTextAllowed, iosStoreTextApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { iosStoreTextPolicy, requireIosStoreCharacter, requireIosStoreText } from '../_shared/ios-store-safety.ts';
 import { chatSpeedEnabled, ChatTimings } from '../_shared/kivelle-chat-latency.ts';
 import { collectApprovedReply, recoverRejectedGroupReply } from '../_shared/group-reply-stream.ts';
 import { stageContextAuthorization } from '../_shared/kivelle-context-authorization.ts';
@@ -158,8 +160,13 @@ Deno.serve(async (request) => {
     const adultAccess=await resolveAdultAccess(request,user,db);
     turnDb = db;
     const parsed = await parseBody(request, schema);
+    const iosStore = adultAccess.client_surface === 'ios';
+    if (iosStore && 'expectedRevision' in parsed) throw new AppError('FORBIDDEN', 'This message action is unavailable.', 403);
     if('expectedRevision'in parsed)return json({data:{message:await runMessageRewrite(db,user.id,adultAccess,parsed,correlationId,async()=>{const fresh=await authenticated(request);return resolveAdultAccess(request,fresh.user,db);})}});
     const input=normalSchema.parse(parsed);
+    if (iosStore && (input.attachmentIds.length || input.messageAction || classifyPhotoRequest(input.message).requested)) {
+      throw new AppError('FORBIDDEN', 'Photo requests and uploads are unavailable in chat on iOS.', 403);
+    }
     await requireAiDataConsent(db,user.id);
     stageContextAuthorization(db,user.id,input);
     let requestId = assertChatRequestId(input.clientRequestId);
@@ -183,6 +190,9 @@ Deno.serve(async (request) => {
         "This group needs at least two active companions.",
         409,
       );
+    }
+    if (iosStore) {
+      for (const participant of roster) requireIosStoreCharacter(participant.together_character_instances?.together_character_templates);
     }
     const projectionPolicy=resolvePrivateDialoguePolicy({access:adultAccess,requestedMode:'explicit',conversationMode:'group',participants:roster,safetyAllowed:true});
     const authorizedPrivateAdultText=projectionPolicy.rollout.generationAllowed;
@@ -295,12 +305,12 @@ Deno.serve(async (request) => {
         : ({ data: [] } as any);
       if ((existingMessages?.length ?? 0) > 0 || existingTurn?.state === "completed" || existingTurn?.state === "yielded") {
         if (existingTurn?.state !== "planning" && existingTurn?.state !== "generating") {
-          return completedReplay(correlationId, existingTurn, existingMessages ?? [],{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText});
+          return completedReplay(correlationId, existingTurn, existingMessages ?? [],{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText,iosStore});
         }
       }
       if (existingTurn?.state === "planning" || existingTurn?.state === "generating") {
         const replay = await waitForCompletedGroupTurn(db,user.id,existingTurn.id);
-        if(replay)return completedReplay(correlationId,replay.turn,replay.messages,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText});
+        if(replay)return completedReplay(correlationId,replay.turn,replay.messages,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText,iosStore});
         throw new AppError("PROVIDER_TIMEOUT","The group is still finishing that reply. Reconnect in a moment.",503,true);
       }
     }
@@ -360,6 +370,10 @@ Deno.serve(async (request) => {
       contentMode:storedRequestedMode,correlationId,
       metadata:{direction:'input',groupChat:true},
     });
+    if (iosStore) {
+      if (!iosStoreEditorialTextAllowed(messageText)) throw new AppError('PROVIDER_CONTENT_BLOCKED', 'That message could not be sent. Try rephrasing it.', 422);
+      requireIosStoreText(inputSafety);
+    }
     const groupDialoguePolicy=resolvePrivateDialoguePolicy({access:adultAccess,requestedMode:storedRequestedMode,conversationMode:'group',participants:roster,safetyAllowed:!isDialogueHardBlocked({message:messageText,moderation:inputSafety})});
     const groupAdultAuthorized=groupDialoguePolicy.rollout.generationAllowed;
     if(storedRequestedMode==='explicit')await track(db,user.id,'private_adult_text_policy_decision',privateAdultTextTelemetry({policy:groupDialoguePolicy,access:adultAccess,conversationMode:'group'}));
@@ -415,7 +429,7 @@ Deno.serve(async (request) => {
           requestFingerprint,
           requestAttachmentIds: [...input.attachmentIds].sort(),
           adultRouting: groupRoutingEvidence,
-          ...(restrictedUserMessage?adultMessagePolicy():safeMessagePolicy('safe')),
+          ...(iosStore ? iosStoreTextPolicy : restrictedUserMessage ? adultMessagePolicy() : safeMessagePolicy('safe')),
           ...privateDialoguePolicyMetadata({policy:groupDialoguePolicy,access:adultAccess,conversationMode:'group'}),
         },
       });
@@ -636,7 +650,8 @@ Deno.serve(async (request) => {
 });
 
 function groupStream(input: any): Response {
-  const progressive=input.input.streamProtocol===2&&chatSpeedEnabled("STREAM_V2");
+  const iosStore=input.adultAccess.client_surface === 'ios';
+  const progressive=!iosStore&&input.input.streamProtocol===2&&chatSpeedEnabled("STREAM_V2");
   const timings:ChatTimings=input.timings;
   const turnAbort=new AbortController();
   let open = true;
@@ -910,7 +925,7 @@ function groupStream(input: any): Response {
             clientSurface: input.adultAccess.client_surface,
             moderation: inputSafety,
           };
-          let route = await applyChatTestRoute(input.db,input.userId,input.conversation,resolveDialogueRouting(routeInput),input.veniceExperiment);
+          let route = iosStore ? resolveDialogueRouting(routeInput) : await applyChatTestRoute(input.db,input.userId,input.conversation,resolveDialogueRouting(routeInput),input.veniceExperiment);
           if (route.hardBlocked) {
             const boundary = chatLanguageSafetyBoundary(speakerName,context.chatLanguage,canonicalUserText);
             const committed = await commitMessage(input, action, boundary, {
@@ -1089,7 +1104,7 @@ function groupStream(input: any): Response {
             : (providerOperations+=1,providerOperations>aggregateBudget.maxProviderOperations
               ?{allowed:false}
               :await moderation.check(generated.text,{...usageScope,metadata:{direction:'output',groupChat:true}}));
-          const initialApproved=outputSafety.allowed===true&&!containsSecretLikeValue(generated.text)&&(route.explicit||!hasExplicitSexualOutputLanguage(generated.text));
+          const initialApproved=outputSafety.allowed===true&&(!iosStore || ('categoryScores' in outputSafety && iosStoreEditorialTextAllowed(generated.text) && iosStoreTextApproved(outputSafety)))&&!containsSecretLikeValue(generated.text)&&(route.explicit||!hasExplicitSexualOutputLanguage(generated.text));
           const recovered=await recoverRejectedGroupReply({
             reply:generated,
             approved:initialApproved,
@@ -1109,7 +1124,7 @@ function groupStream(input: any): Response {
           generationProfiles.push({speakerRole:finalReply.metadata.speakerRole??(replyCount===0?'primary':'secondary'),requestedReasoning:finalReply.metadata.requestedReasoning??'auto',effectiveReasoning:finalReply.metadata.effectiveReasoning??'none',chatDynamism:finalReply.metadata.chatDynamism??50,reasoningReasonCodes:finalReply.metadata.reasoningReasonCodes??[],profileVersion:finalReply.metadata.chatGenerationProfileVersion??finalReply.metadata.generationProfileVersion??'legacy'});
           const rawText = recovered.approved
             ? finalReply.text
-            : chatLanguageChangeSubject(context.chatLanguage,canonicalUserText);
+            : iosStore ? 'Let’s talk about something else.' : chatLanguageChangeSubject(context.chatLanguage,canonicalUserText);
           const text=fitGroupVisibleOutput(rawText,aggregateBudget.maxVisibleOutputCharacters-visibleOutputCharacters);
           if(!text)break;
           visibleOutputCharacters+=text.length;
@@ -1134,7 +1149,7 @@ function groupStream(input: any): Response {
             directorReasonCodes: action.reasonCodes,
             groupEnergy: input.settings.energy,
             chatLanguage:normalizeChatLanguage(context.chatLanguage),
-            ...(messageRating==='explicit'?adultMessagePolicy():safeMessagePolicy(messageRating)),
+            ...(iosStore ? iosStoreTextPolicy : messageRating==='explicit' ? adultMessagePolicy() : safeMessagePolicy(messageRating)),
             ...privateDialoguePolicyMetadata({policy:liveDialoguePolicy,access:input.adultAccess,conversationMode:'group',safetyDisposition:recovered.approved?'allowed':'redirected',providerRoute:route.provider}),
           });
           const saved=committed?.message;
@@ -1966,7 +1981,7 @@ function completedReplay(
   correlationId: string,
   turn: any,
   messages: any[],
-  access:{authorizedWebAdult:boolean;authorizedPrivateAdultText:boolean},
+  access:{authorizedWebAdult:boolean;authorizedPrivateAdultText:boolean;iosStore?:boolean},
 ): Response {
   const visible=projectConversationRows(messages,access);
   const payload = [

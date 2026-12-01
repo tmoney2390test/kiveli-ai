@@ -1447,6 +1447,7 @@ export async function queueMediaRequest(
     };
   });
   const metadata = {
+    ...(input.iosStorePhoto ? { iosStorePhoto: true } : {}),
     source: input.source,
     photoOpportunitySlug: opportunity?.slug ?? null,
     shotType,

@@ -124,16 +124,16 @@ export function AccountProfilePanel({snapshot, avatar, avatarPath, name, busy, n
   return <View style={s.panel} onLayout={event => setPanelWidth(event.nativeEvent.layout.width)}>
     <View style={[s.hero, small && s.heroSmall]}>
       <View pointerEvents="none" style={[StyleSheet.absoluteFill,s.heroGlow]}/>
-      <Pressable accessibilityRole="button" accessibilityLabel="Change account photo" disabled={busy} onPress={onAvatar} style={[s.avatar,small && s.avatarSmall]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={Platform.OS === 'ios' ? 'Account' : 'Change account photo'} disabled={busy || Platform.OS === 'ios'} onPress={onAvatar} style={[s.avatar,small && s.avatarSmall]}>
         {avatarSource && !avatarFailed ? <Image source={avatarSource} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={avatarPath ?? 'account'} onError={() => setAvatarFailed(true)}/> : <Text style={[s.initial,small && {fontSize:42}]}>{(name || 'Y')[0]?.toUpperCase()}</Text>}
-        <View style={s.camera}>{busy ? <ActivityIndicator size="small" color="#fff"/> : <Camera size={16} color="#fff"/>}</View>
+        {Platform.OS !== 'ios' ? <View style={s.camera}>{busy ? <ActivityIndicator size="small" color="#fff"/> : <Camera size={16} color="#fff"/>}</View> : null}
       </Pressable>
       <View style={s.heroCopy}>
         <View style={s.privateLabel}><LockKeyhole size={12} color="#CBA6EF"/><Text style={s.eyebrow}>YOUR PRIVATE PROFILE</Text></View>
         <Text accessibilityRole="header" style={[s.name,small && {fontSize:25}]}>{name || 'Your account'}</Text>
         <Text selectable style={s.email}>{email ?? 'Your Kivelle account'}</Text>
         <View style={s.stats}><Text style={s.stat}><Text style={s.statValue}>{companions.length}</Text> companions</Text><Text style={s.stat}><Text style={s.statValue}>{snapshot.continuities?.length ?? 1}</Text> {(snapshot.continuities?.length ?? 1) === 1 ? 'Life' : 'Lives'}</Text></View>
-        <View style={s.actions}><Action label={avatarPath ? 'Change photo' : 'Add photo'} onPress={onAvatar} disabled={busy}/>{avatarPath ? <Action label="Remove photo" onPress={onRemoveAvatar} disabled={busy}/> : null}</View>
+        {Platform.OS !== 'ios' ? <View style={s.actions}><Action label={avatarPath ? 'Change photo' : 'Add photo'} onPress={onAvatar} disabled={busy}/>{avatarPath ? <Action label="Remove photo" onPress={onRemoveAvatar} disabled={busy}/> : null}</View> : null}
       </View>
     </View>
     {notice ? <Text accessibilityRole="alert" style={[s.notice,notice.kind === 'error' && s.error]}>{notice.message}</Text> : null}

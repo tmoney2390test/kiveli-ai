@@ -1,3 +1,8 @@
+import { iosStoreMessageApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { isIosStoreRequest, requireIosStoreInstance, requireIosStoreText } from '../_shared/ios-store-safety.ts';
+import { ConfiguredModerationProvider as IosModerationProvider } from '../_shared/together-ai.ts';
+
+const iosModeration = new IosModerationProvider();
 import { z } from "zod";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { validateUserImage } from "../../../packages/together-domain/src/multimodal.ts";
@@ -93,6 +98,10 @@ serve(async (request, correlationId) => {
     return await transcribeAudio(request, correlationId, user.id, db);
   }
   const input = await parseBody(request, schema);
+  const iosStore = isIosStoreRequest(request);
+  if (iosStore && ['prepare_user_image', 'confirm_user_image'].includes(input.action)) {
+    throw new AppError('FORBIDDEN', 'Photo uploads are unavailable in the iOS app.', 403);
+  }
   if(["confirm_user_image","request_voice_note","preview_voice"].includes(input.action))await requireAiDataConsent(db,user.id);
   const continuity = await activeContinuity(db, user.id);
   const [{ data: profile }, { data: entitlement }] = await Promise.all([
@@ -116,7 +125,10 @@ serve(async (request, correlationId) => {
   );
 
   if (input.action === "capabilities") {
-    return json({ data: capabilities, correlationId }, 200, correlationId);
+    const experience = iosStore
+      ? { ...capabilities.experience, userImageUploads: false, visionUnderstanding: false, liveVoiceCalls: false, contextualVideos: false }
+      : capabilities.experience;
+    return json({ data: { ...capabilities, experience }, correlationId }, 200, correlationId);
   }
   if (input.action === "preferences") {
     const next = {
@@ -534,13 +546,18 @@ serve(async (request, correlationId) => {
   if (input.action === "voice_note_quote") {
     if (preferences.companionVoiceNotes === false) throw new AppError("FORBIDDEN", "Voice notes are turned off in Settings.", 403);
     if (!capabilities.experience.voiceNotes) throw new AppError("PLAN_LIMIT_REACHED", "Voice notes are available with Kivelle+.", 403);
-    const { data: message, error: messageError } = await db.from("together_messages").select("id,content,conversation_id,content_rating,visibility_scope").eq("id", input.messageId).eq("user_id", user.id).eq("role", "assistant").maybeSingle();
+    const { data: message, error: messageError } = await db.from("together_messages").select("id,content,conversation_id,character_instance_id,speaker_character_instance_id,content_rating,visibility_scope,moderation_status,moderation_version").eq("id", input.messageId).eq("user_id", user.id).eq("role", "assistant").maybeSingle();
     if (messageError) throw new AppError("INTERNAL_ERROR", "The companion message could not be checked.", 500, true);
     if (!message) throw new AppError("NOT_FOUND", "That companion message is unavailable.", 404);
     const { data: conversation, error: conversationError } = await db.from("together_conversations").select("id,kind,character_instance_id").eq("id", message.conversation_id).eq("user_id", user.id).eq("continuity_id", continuity.id).maybeSingle();
     if (conversationError) throw new AppError("INTERNAL_ERROR", "The conversation could not be checked.", 500, true);
     if (!conversation) throw new AppError("NOT_FOUND", "That companion message is unavailable in this Life.", 404);
     const canonicalText = String(message.content ?? "").trim();
+    if (iosStore) {
+      if (!iosStoreMessageApproved(message)) throw new AppError('NOT_FOUND', 'That message is unavailable for playback.', 404);
+      await requireIosStoreInstance(db, user.id, String(message.speaker_character_instance_id ?? message.character_instance_id));
+
+    }
     if (voiceNoteNeedsAdultAccess(message)) await requireAdultVoiceAccess(db,request,user,continuity.id,conversation);
     const requestKey = `voice-note:${message.id}`;
     const [{ data: duplicate }, subscription] = await Promise.all([
@@ -595,6 +612,13 @@ serve(async (request, correlationId) => {
         "There is no spoken message to play.",
         422,
       );
+    }
+    if (iosStore) {
+      if (!iosStoreMessageApproved(message)) throw new AppError('NOT_FOUND', 'That message is unavailable for playback.', 404);
+      await requireIosStoreInstance(db, user.id, String(message.speaker_character_instance_id ?? message.character_instance_id));
+      requireIosStoreText(await iosModeration.check(canonicalText, {
+        db, userId: user.id, conversationId: message.conversation_id, metadata: { direction: 'ios_voice_note' },
+      }));
     }
     const restrictedVoice=voiceNoteNeedsAdultAccess(message);
     const adultVoiceAccess=restrictedVoice?await requireAdultVoiceAccess(db,request,user,continuity.id,conversation):null;
@@ -691,6 +715,7 @@ serve(async (request, correlationId) => {
         spokenTextShortened: performance.shortened,
         requestId: input.requestId,
         contextVersion: 2,
+        ...(iosStore ? { iosStoreVoice: true } : {}),
         creditTransactionId:charged.transactionId,
         creditCost:charged.cost,
         creditRefunded:false,
@@ -838,7 +863,7 @@ serve(async (request, correlationId) => {
       "continuity_id",
       continuity.id,
     ).maybeSingle();
-  if (!media) {
+  if (!media || (iosStore && !(media.media_type === 'voice_note' && media.metadata?.iosStoreVoice === true))) {
     throw new AppError("NOT_FOUND", "That media is unavailable.", 404);
   }
   let voiceSecurity: { request: Request; access: AdultAccessContext; userId: string } | undefined;

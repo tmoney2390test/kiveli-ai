@@ -1,3 +1,4 @@
+import { isIosStoreRequest, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
 import { z } from 'zod';
 import { authenticated, enforceRateLimit } from '../_shared/context.ts';
 import { parseBody } from '../_shared/body.ts';
@@ -28,6 +29,19 @@ serve(async(request,correlationId)=>{
   await enforceRateLimit(db,user.id,'together_place_detail',180,3600);
   const body=await parseBody(request,z.union([schema,z.object({locationId:id}).strict()]));
   const input='action'in body?body:{...body,action:'detail' as const};
+  if (isIosStoreRequest(request)) {
+    if (input.action === 'home_detail' || input.action === 'home_planning') {
+      await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+    } else if (input.action === 'detail') {
+      const { data, error } = await db.from('together_locations').select('owner_user_id,character_home_id')
+        .eq('id', input.locationId).maybeSingle();
+      if (error || !data || data.owner_user_id) throw new AppError('NOT_FOUND', 'That place is unavailable.', 404);
+    } else if (input.action === 'list') {
+      return json({ data: { places: [], quota: { used: 0, limit: 0 } }, correlationId }, 200, correlationId);
+    } else {
+      throw new AppError('FORBIDDEN', 'Personal photo uploads are unavailable in the iOS app.', 403);
+    }
+  }
   if(input.action==='home_detail'||input.action==='home_planning'){
     const data=await (input.action==='home_detail'?loadCharacterHome:homePlanningLocation)(db,user.id,input.characterInstanceId);
     return json({data,correlationId},200,correlationId);

@@ -1,3 +1,4 @@
+import { isIosStoreRequest } from '../_shared/ios-store-safety.ts';
 import {captureAppleCredential,retryAppleRevocations} from '../_shared/kivelle-apple-auth.ts';
 import { z } from 'zod';
 import { saveProfileHighlights } from '../_shared/kivelle-profile-showcase.ts';
@@ -47,6 +48,16 @@ serve(async (request, correlationId) => {
   const { user, db } = await authenticated(request);
   const adultAccess = await resolveAdultAccess(request, user, db);
   const input = await parseBody(request, schema);
+  if (isIosStoreRequest(request)) {
+    if (input.action === 'avatar' || input.action === 'conversation_preference' || input.action === 'profile_highlights') {
+      throw new AppError('FORBIDDEN', 'This setting is unavailable in the iOS app.', 403);
+    }
+    if (input.action === 'profile') {
+      const { data, error } = await db.from('together_profiles').select('avatar_path').eq('user_id', user.id).maybeSingle();
+      if (error) throw new AppError('INTERNAL_ERROR', 'Your profile could not be saved.', 503, true);
+      input.avatarPath = data?.avatar_path ?? null;
+    }
+  }
   const actionLimit = input.action === 'export_request' ? 4 : input.action === 'export_status' || input.action === 'privacy_choices_status' || input.action === 'profile_highlights' || input.action === 'delete_preview' ? 120 : input.action === 'delete' ? 10 : input.action === 'birthdate_update' ? 5 : 20;
   await enforceRateLimit(db, user.id, `together_account_${input.action}`, actionLimit, input.action === 'delete' ? 600 : 3600);
 
@@ -148,7 +159,7 @@ serve(async (request, correlationId) => {
       db.from('together_profiles').select('private_text_preference,private_text_preference_version,private_text_preference_recorded_at').eq('user_id', user.id).maybeSingle(),
     ]);
     if (profile.error) throw new AppError('INTERNAL_ERROR', 'Your privacy choices could not be loaded.', 500, true);
-    return json({ data: { aiDataConsent: consent, privateTextPreference: profile.data?.private_text_preference ?? null, privateTextPreferenceVersion: profile.data?.private_text_preference_version ?? null, privateTextPreferenceRecordedAt: profile.data?.private_text_preference_recorded_at ?? null, disclosure: aiDataSharingDisclosure() }, correlationId }, 200, correlationId);
+    return json({ data: { aiDataConsent: consent, privateTextPreference: isIosStoreRequest(request) ? 'standard' : profile.data?.private_text_preference ?? null, privateTextPreferenceVersion: profile.data?.private_text_preference_version ?? null, privateTextPreferenceRecordedAt: profile.data?.private_text_preference_recorded_at ?? null, disclosure: aiDataSharingDisclosure() }, correlationId }, 200, correlationId);
   }
 
   if (input.action === 'conversation_preference') {
@@ -177,6 +188,9 @@ serve(async (request, correlationId) => {
 
   if (input.action === 'privacy_choices') {
     const aiDecision=input.aiDataSharing?'accepted':input.source==='onboarding'?'declined':'withdrawn';
+    if (isIosStoreRequest(request)) {
+      return json({ data: { aiDataConsent: await recordAiDataConsent(db, { userId: user.id, decision: aiDecision, source: input.source }), privateTextPreference: 'standard', disclosure: aiDataSharingDisclosure() }, correlationId }, 200, correlationId);
+    }
     const { error } = await db.rpc('kivelle_record_launch_privacy_choices', {
       p_user_id: user.id,
       p_ai_decision: aiDecision,

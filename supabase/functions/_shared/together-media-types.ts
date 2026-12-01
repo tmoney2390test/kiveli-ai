@@ -193,6 +193,7 @@ export type MediaEconomicAuthorization = {
 };
 
 export type QueueMediaInput = {
+  iosStorePhoto?: boolean;
   userId: string;
   characterInstanceId: string;
   subjectCharacterInstanceIds?: string[];

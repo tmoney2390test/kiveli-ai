@@ -1,3 +1,4 @@
+import { isIosStoreRequest, projectIosStoreSnapshot, requireIosStoreCharacter, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { authenticated, enforceRateLimit } from '../_shared/context.ts';
@@ -35,6 +36,8 @@ type BootstrapVersion={id:string};
 type BootstrapLocation={id:string;world_id:string};
 
 serve(async (request, correlationId) => {
+  const iosStore = isIosStoreRequest(request);
+  const project = (data: Record<string, unknown>) => iosStore ? projectIosStoreSnapshot(data) : data;
   if (request.method === 'GET') {
     const { user, db } = await authenticated(request);
     const url=new URL(request.url),scope=url.searchParams.get('scope');
@@ -44,25 +47,33 @@ serve(async (request, correlationId) => {
     if(scope==='presence'){
       const characterInstanceId=z.string().uuid().safeParse(url.searchParams.get('characterInstanceId'));
       if(!characterInstanceId.success)throw new AppError('VALIDATION_ERROR','Choose a companion to refresh.',400);
+      if (iosStore) await requireIosStoreInstance(db, user.id, characterInstanceId.data);
       return json({data:await buildCharacterPresenceSnapshot(db,user.id,characterInstanceId.data),correlationId},200,correlationId);
     }
-    if(scope==='explore')return json({data:await buildExploreCatalogSnapshot(db,user.id),correlationId},200,correlationId);
+    if(scope==='explore')return json({data:project(await buildExploreCatalogSnapshot(db,user.id)),correlationId},200,correlationId);
     if(scope==='character_profile'){
       const characterTemplateId=z.string().uuid().safeParse(url.searchParams.get('characterTemplateId'));
       const requestedWorld=url.searchParams.get('worldId');
       const worldId=requestedWorld?z.string().uuid().safeParse(requestedWorld):null;
       if(!characterTemplateId.success||worldId&&!worldId.success)throw new AppError('VALIDATION_ERROR','Choose an available companion profile.',400);
+      if (iosStore) {
+        const { data } = await db.from('together_character_templates').select('slug,creator_id,occupation,biography')
+          .eq('id', characterTemplateId.data).eq('published', true).maybeSingle();
+        requireIosStoreCharacter(data);
+        return json({ data: null, correlationId }, 200, correlationId);
+      }
       return json({data:await loadCharacterProfileDetails(db,user.id,characterTemplateId.data,worldId?.data),correlationId},200,correlationId);
     }
     if(scope==='character_schedule'){
       const characterTemplateId=z.string().uuid().safeParse(url.searchParams.get('characterTemplateId'));
       if(!characterTemplateId.success)throw new AppError('VALIDATION_ERROR','Choose a companion whose routine you want to view.',400);
       const{data:template,error:templateError}=await db.from('together_character_templates')
-        .select('id,current_published_version,published,can_be_selected,creator_id,visibility,lifecycle_status')
+        .select('id,slug,current_published_version,published,can_be_selected,creator_id,visibility,lifecycle_status,occupation,biography')
         .eq('id',characterTemplateId.data).maybeSingle();
       const officialAvailable=Boolean(template?.published&&template?.can_be_selected);
       const privateCreation=Boolean(template?.creator_id===user.id&&template?.visibility==='private'&&['ready','published'].includes(String(template?.lifecycle_status)));
       if(templateError||!template||(!officialAvailable&&!privateCreation))throw new AppError('NOT_FOUND','That companion schedule is unavailable.',404);
+      if (iosStore) requireIosStoreCharacter(template);
       const{data:version,error:versionError}=await db.from('together_character_versions').select('id')
         .eq('character_template_id',template.id).eq('version',template.current_published_version).maybeSingle();
       if(versionError||!version)throw new AppError('NOT_FOUND','That companion schedule is unavailable.',404);
@@ -74,7 +85,7 @@ serve(async (request, correlationId) => {
     const timezoneHeader=request.headers.get('x-kivelle-timezone');
     let requestedTimezone:string|null=null;
     if(timezoneHeader){try{new Intl.DateTimeFormat('en-US',{timeZone:timezoneHeader}).format(new Date());requestedTimezone=timezoneHeader;}catch{/* ignore malformed client timezone */}}
-    return json({ data: await buildSnapshot(db, user.id, requestedTimezone), correlationId }, 200, correlationId);
+    return json({ data: project(await buildSnapshot(db, user.id, requestedTimezone)), correlationId }, 200, correlationId);
   }
   const { user, db } = await authenticated(request);
   await enforceRateLimit(db, user.id, 'together_bootstrap', 20, 3600);
@@ -84,7 +95,7 @@ serve(async (request, correlationId) => {
     if(!isAtLeast18(input.dateOfBirth,new Date()))throw new AppError('FORBIDDEN','You must be 18 or older to use Kivelle.',403,false);
     await confirmAdultProfile(db, user, now,input.dateOfBirth,input.displayName,input.gender);
     await track(db, user.id, 'adult_age_confirmed', { source: 'birthdate' });
-    return json({data:await buildSnapshot(db,user.id),correlationId},201,correlationId);
+    return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
   }
 
   const existingProfile=await db.from('together_profiles').select('user_id,age_verified_at').eq('user_id',user.id).maybeSingle();
@@ -103,9 +114,10 @@ serve(async (request, correlationId) => {
   let selectedTemplate:BootstrapTemplate|null=null,selectedVersion:BootstrapVersion|null=null,meeting:Record<string,unknown>={},meetingLocation:BootstrapLocation|null=null;
   if(!skip){
     if(!input.characterTemplateId)throw new AppError('VALIDATION_ERROR','Choose an available companion to continue.',400);
-    const templateResult=await db.from('together_character_templates').select('id,name,slug,current_published_version,published,can_be_selected,first_meeting').eq('id',input.characterTemplateId).eq('published',true).eq('can_be_selected',true).maybeSingle();
+    const templateResult=await db.from('together_character_templates').select('id,name,slug,current_published_version,published,can_be_selected,first_meeting,occupation,biography,creator_id').eq('id',input.characterTemplateId).eq('published',true).eq('can_be_selected',true).maybeSingle();
     if(templateResult.error||!templateResult.data)throw new AppError('VALIDATION_ERROR','Choose an available companion to continue.',400);
     selectedTemplate=templateResult.data;
+    if (iosStore) requireIosStoreCharacter(selectedTemplate);
     const versionResult=await db.from('together_character_versions').select('id').eq('character_template_id',selectedTemplate.id).eq('version',selectedTemplate.current_published_version).maybeSingle();
     if(versionResult.error||!versionResult.data)throw new AppError('INTERNAL_ERROR','That companion is not ready to meet yet.',500,true);
     selectedVersion=versionResult.data;
@@ -136,7 +148,7 @@ serve(async (request, correlationId) => {
     await track(db,user.id,'onboarding_started',{world:worldSlug||null,mode:'skip'});
     await track(db,user.id,'onboarding_skipped',{world:worldSlug||null,stage:input.worldId?'companion':'world'});
     await track(db,user.id,'onboarding_completed',{world:worldSlug||null,mode:'skip'});
-    return json({data:await buildSnapshot(db,user.id),correlationId},201,correlationId);
+    return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
   }
   if(!selectedTemplate||!selectedVersion||!meetingLocation)throw new AppError('INTERNAL_ERROR','Your first meeting could not be prepared.',500,true);
   let{data:companion}=await db.from('together_character_instances').select('id,character_template_id').eq('user_id',user.id).eq('continuity_id',continuity.id).eq('character_template_id',selectedTemplate.id).maybeSingle();
@@ -160,7 +172,7 @@ serve(async (request, correlationId) => {
   await track(db, user.id, 'onboarding_started', { world: meetingWorld, mode:'companion' });
   await track(db, user.id, 'companion_selected', { character_template_id: selectedTemplate.id, character_slug: selectedTemplate.slug, source: 'onboarding' });
   await track(db, user.id, 'onboarding_completed', { world: meetingWorld, character_template_id: selectedTemplate.id, mode:'companion' });
-  return json({ data: await buildSnapshot(db, user.id), correlationId }, 201, correlationId);
+  return json({ data: project(await buildSnapshot(db, user.id)), correlationId }, 201, correlationId);
 });
 
 async function confirmAdultProfile(db:SupabaseClient,user:{id:string;email?:string|null;user_metadata?:Record<string,unknown>},now:string,dateOfBirth:string,requestedDisplayName?:string,gender?:AccountGender){

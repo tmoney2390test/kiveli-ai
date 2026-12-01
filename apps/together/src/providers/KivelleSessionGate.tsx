@@ -1,3 +1,4 @@
+import { isUnavailableIosRoute } from '../lib/iosStoreRoutes';
 import { lazy, Suspense, useEffect, useRef, useState, type PropsWithChildren } from 'react';
 import { router, usePathname, useUnstableGlobalHref } from 'expo-router';
 import { Platform, StyleSheet, View } from 'react-native';
@@ -23,6 +24,7 @@ export function KivelleSessionGate({ children }: PropsWithChildren) {
     ? window.location.pathname
     : routerPathname;
   const href = useUnstableGlobalHref();
+  const blockedIosRoute = Platform.OS === 'ios' && isUnavailableIosRoute(pathname);
   const { session, loading: authLoading, signingOut } = useAuth();
   const snapshotReady=useTogether((state)=>Boolean(state.snapshot));
   const webHydrated = useWebHydrated();
@@ -86,6 +88,11 @@ export function KivelleSessionGate({ children }: PropsWithChildren) {
     redirectTarget.current = null;
   }, [authLoading, session?.user.id, publicPath, href]);
 
+  useEffect(() => {
+    if (blockedIosRoute && session) router.replace('/home');
+  }, [blockedIosRoute, session?.user.id]);
+
+  if (blockedIosRoute && session) return <StartupLoadingState />;
   if (shouldHoldPrivateWebRouteForHydration({ platform: Platform.OS, hydrated: webHydrated, pathname })) {
     // Keep SSR and the first browser render identical; the next render knows
     // whether this tab has already shown its one startup presentation.

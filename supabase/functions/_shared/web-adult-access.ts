@@ -54,14 +54,14 @@ export async function resolveAdultAccess(request:Request,user:User,db:SupabaseCl
     latestWebSessionPromise,
     iosControlPromise,
   ]);
-  const client_surface=nativeDialogueSurface(verifiedWebSurface,declaredPlatform);
+  const client_surface=nativeDialogueSurface(verifiedWebSurface && declaredPlatform !== 'ios',declaredPlatform);
   const premium_access=paidEntitlementAccepted(resolveBillingSurfacePolicy(verifiedWebSurface?'web':'native_or_unknown'),subscription.tier,subscription.billing.provider);
   const adult_eligibility=resolveAdultEligibility({adultEligibleAt:profile.data?.adult_eligible_at,ageVerifiedAt:profile.data?.age_verified_at,dateOfBirth:profile.data?.date_of_birth});
   const adult_eligible=adult_eligibility.allowed;
   // This field is retained for compatibility with the access matrix, but now
   // means "adult access enabled for this verified website request." It is not
   // derived from local storage, a client flag, or an easily forged header.
-  let adult_mode_enabled=websiteAdultRequestEnabled(verifiedWebSurface,adult_eligible),web_session_id:string|null=null;
+  let adult_mode_enabled=websiteAdultRequestEnabled(client_surface === 'web',adult_eligible),web_session_id:string|null=null;
   let session=client_surface==='web'?(webSessionResult.data??latestWebSessionResult.data):null;
   if(adult_mode_enabled&&!session){
     const tokenHash=await adultSessionTokenHash(newAdultSessionToken()),now=new Date(),expiresAt=new Date(now.getTime()+30*86400_000).toISOString();

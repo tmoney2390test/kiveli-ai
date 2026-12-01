@@ -1,3 +1,5 @@
+import { iosStoreEditorialTextAllowed, iosStoreMessageApproved, iosStoreTextApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
+import { iosStoreTextPolicy, requireIosStoreInstance, requireIosStoreText } from '../_shared/ios-store-safety.ts';
 import {maybeOfferHomeVisit} from '../_shared/character-home-invitations.ts';
 import { assertPhotoRequestAllowed } from '../_shared/photo-request-policy.ts';
 import { declinedPhotoSourceMessageId, latestActionAnchor } from '../_shared/declined-photo-reply.ts';
@@ -238,8 +240,16 @@ Deno.serve(async (request) => {
     const { user, db } = await authenticated(request);
     const parsed = await parseBody(request, schema);
     const adultAccess=await resolveAdultAccess(request,user,db);
+    const iosStore = adultAccess.client_surface === 'ios';
+    if (iosStore && 'expectedRevision' in parsed) throw new AppError('FORBIDDEN', 'This message action is unavailable.', 403);
     if('expectedRevision'in parsed)return json({data:{message:await runMessageRewrite(db,user.id,adultAccess,parsed,correlationId,async()=>{const fresh=await authenticated(request);return resolveAdultAccess(request,fresh.user,db);})}});
     const input=normalSchema.parse(parsed);
+    if (iosStore) {
+      if (input.attachmentIds.length || input.messageAction === 'respond_to_declined_photo' || classifyPhotoRequest(input.message).requested) {
+        throw new AppError('FORBIDDEN', 'Photo requests and uploads are unavailable in chat on iOS.', 403);
+      }
+      await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+    }
     await requireAiDataConsent(db,user.id);
     stageContextAuthorization(db,user.id,input);
     return streamPreparedDialogue(correlationId, async () => {
@@ -281,7 +291,7 @@ Deno.serve(async (request) => {
             :{data:null};
           const replayingPhotoReply=priorPhotoRetry?.provider_metadata?.messageAction==='respond_to_declined_photo'&&
             priorPhotoRetry.provider_metadata?.anchorMessageId===input.anchorMessageId;
-          let latestQuery=db.from('together_messages').select('id,role,content,delivery_status,provider_metadata,speaker_character_instance_id,character_instance_id,conversation_sequence,created_at,content_rating,visibility_scope').eq('user_id',user.id).eq('conversation_id',conversation.id);
+          let latestQuery=db.from('together_messages').select('id,role,content,delivery_status,provider_metadata,speaker_character_instance_id,character_instance_id,conversation_sequence,created_at,content_rating,visibility_scope,moderation_status,moderation_version').eq('user_id',user.id).eq('conversation_id',conversation.id);
           // The declined photo's completed placeholder is intentionally hidden
           // from discovery. Validate its place in the full owner-scoped timeline
           // rather than treating the preceding visible user request as latest.
@@ -293,6 +303,7 @@ Deno.serve(async (request) => {
             ?(await db.from('together_messages').select('id,role,content,delivery_status,provider_metadata,speaker_character_instance_id,character_instance_id').eq('id',input.anchorMessageId).eq('user_id',user.id).eq('conversation_id',conversation.id).maybeSingle()).data
             :null;
           if(!anchored||(!replayingPhotoReply&&latestForAction?.id!==input.anchorMessageId)||anchored.role!=='assistant'||anchored.delivery_status!=='complete')throw new AppError('CONFLICT','That reply is no longer the latest message. Continue from the newest reply instead.',409);
+          if (iosStore && !iosStoreMessageApproved(anchored)) throw new AppError('FORBIDDEN', 'Only reviewed messages can be continued on iOS.', 403);
           continuationAnchor=anchored;
           if(isPhotoDeclineReply){
             if(anchored.provider_metadata?.mediaOnly!==true&&anchored.content!==PHOTO_ONLY_MESSAGE_CONTENT)throw new AppError('CONFLICT','That photo request is no longer available to discuss.',409);
@@ -371,7 +382,7 @@ Deno.serve(async (request) => {
             0,
           );
           if (replay) {
-            const visibleReplay=projectReplyForAccess(replay,authorizedPrivateAdultText);
+            const visibleReplay=projectReplyForAccess(replay,authorizedPrivateAdultText,iosStore);
             const mediaOffer =visibleReplay===replay?await replayMediaOffer(
               db,
               user.id,
@@ -436,7 +447,7 @@ Deno.serve(async (request) => {
               responseKey,
             );
             if (replay) {
-              const visibleReplay=projectReplyForAccess(replay,authorizedPrivateAdultText);
+              const visibleReplay=projectReplyForAccess(replay,authorizedPrivateAdultText,iosStore);
               const mediaOffer =visibleReplay===replay?await replayMediaOffer(
                 db,
                 user.id,
@@ -532,6 +543,10 @@ Deno.serve(async (request) => {
           }),
           loadAdultRoutingHistory(db,user.id,input.conversationId,existingUserMessage?Number(existingUserMessage.conversation_sequence):undefined,Boolean(conversation.metadata?.branchId)),
         ]);
+        if (iosStore) {
+          if (!iosStoreEditorialTextAllowed(contextText)) throw new AppError('PROVIDER_CONTENT_BLOCKED', 'That message could not be sent. Try rephrasing it.', 422);
+          requireIosStoreText(inputSafety);
+        }
         const storedRequestedMode=requestedConversationDialogueContentMode(profile,conversation);
         let dialoguePolicy=resolvePrivateDialoguePolicy({
           access:adultAccess,
@@ -573,7 +588,8 @@ Deno.serve(async (request) => {
           (conversation.together_character_instances as Record<string, any>)
             .together_character_templates?.name ?? "Companion",
         );
-        const scriptedBoundary = boundaryResponseForRoute(characterName, route,chatLanguage,contextText);
+        const boundaryText = boundaryResponseForRoute(characterName, route,chatLanguage,contextText);
+        const scriptedBoundary = iosStore && boundaryText ? { ...boundaryText, text: 'Let’s talk about something else.', storeOriginal: false } : boundaryText;
         if (scriptedBoundary) {
           const boundary = scriptedBoundary;
           const boundaryClaim = existingUserMessage
@@ -679,7 +695,7 @@ Deno.serve(async (request) => {
               chatLanguage,
               requestFingerprint,
               requestAttachmentIds: [...input.attachmentIds].sort(),
-              ...userMessagePolicy(route,adultAttachment),
+              ...(iosStore ? iosStoreTextPolicy : userMessagePolicy(route,adultAttachment)),
               adultRouting: route.adultRouting,
               ...privateDialoguePolicyMetadata({policy:dialoguePolicy,access:adultAccess,conversationMode:'direct',providerRoute:route.provider}),
               ...(isContinuation?{messageAction:input.messageAction,anchorMessageId:input.anchorMessageId,uiHidden:true,...(declinedPhotoOriginalId?{photoDeclineSourceMessageId:declinedPhotoOriginalId}:{})}:{}),
@@ -1169,7 +1185,7 @@ Deno.serve(async (request) => {
           clientSurface: adultAccess.client_surface,
           moderation: inputSafety,
         };
-        route = await applyChatTestRoute(db,user.id,conversation,resolveDialogueRouting(selectedRouteInput));
+        route = iosStore ? resolveDialogueRouting(selectedRouteInput) : await applyChatTestRoute(db,user.id,conversation,resolveDialogueRouting(selectedRouteInput));
         const selectedSpeakerName = String(
           dialogueContext.character?.name ?? "Companion",
         );
@@ -1304,7 +1320,7 @@ Deno.serve(async (request) => {
             context: dialogueContext,
             correlationId,
             primarySpeakerId,
-            remainingSpeakerActions: remainingSceneActions,
+            remainingSpeakerActions: iosStore ? [] : remainingSceneActions,
             sceneCandidates,
             continuationBudget: scenePlan.continuationBudget,
             runOptions,
@@ -1321,9 +1337,10 @@ Deno.serve(async (request) => {
           metadata: { direction: "output" },
         });
         const secretLikeOutput=containsSecretLikeValue(generated.text);
-        const safeText = outputSafety.allowed&&!secretLikeOutput
+        const outputApproved=outputSafety.allowed && (!iosStore || (iosStoreEditorialTextAllowed(generated.text) && iosStoreTextApproved(outputSafety)));
+        const safeText = outputApproved&&!secretLikeOutput
           ? generated.text
-          : outputBoundaryResponse(
+          : iosStore ? 'Let’s talk about something else.' : outputBoundaryResponse(
             String(characterTemplate.name ?? "Companion"),
             dialogueContext.chatLanguage,
             dialogueContext.userMessage,
@@ -1360,7 +1377,7 @@ Deno.serve(async (request) => {
             speakerSlug: characterTemplate.slug,
             directorUsed: dialogueContext.director?.used === true,
             ...(isContinuation?{continuationOfMessageId:input.anchorMessageId}:{}),
-            ...(outputSafety.allowed?assistantMessagePolicy(route,safeText,outputSafety):safeMessagePolicy('safe')),
+            ...(iosStore ? iosStoreTextPolicy : outputApproved ? assistantMessagePolicy(route,safeText,outputSafety) : safeMessagePolicy('safe')),
             ...privateDialoguePolicyMetadata({policy:dialoguePolicy,access:adultAccess,conversationMode:'direct',safetyDisposition:outputSafety.allowed?'allowed':'redirected',providerRoute:route.provider}),
           },
         });
@@ -1955,7 +1972,7 @@ function dialogueRunOptions(
 }
 
 function safeMessagePolicy(rating:'safe'|'suggestive'='safe'):Record<string,unknown>{return{contentRating:rating,visibilityScope:'all',moderationVersion:'web-adult-v1'};}
-function projectReplyForAccess(message:Record<string,any>,authorized:boolean):Record<string,any>{if(authorized||isSafePolicy(message))return message;return{id:`bridge-${String(message.id)}`,conversation_id:message.conversation_id,role:'system',content:'Messages unavailable\n\nA portion of this conversation is unavailable in this app.',delivery_status:'complete',moderation_status:'approved',content_rating:'safe',visibility_scope:'all',moderation_version:'safe-bridge-v1',created_at:message.created_at,updated_at:message.updated_at,provider_metadata:{systemEvent:'restricted_bridge'}};}
+function projectReplyForAccess(message:Record<string,any>,authorized:boolean,iosStore=false):Record<string,any>{if(iosStore ? iosStoreMessageApproved(message) : authorized||isSafePolicy(message))return message;return{id:`bridge-${String(message.id)}`,conversation_id:message.conversation_id,role:'system',content:'Messages unavailable\n\nA portion of this conversation is unavailable in this app.',delivery_status:'complete',moderation_status:'approved',content_rating:'safe',visibility_scope:'all',moderation_version:'safe-bridge-v1',created_at:message.created_at,updated_at:message.updated_at,provider_metadata:{systemEvent:'restricted_bridge'}};}
 function userMessagePolicy(route:DialogueRoutingDecision,adultAttachment=false):Record<string,unknown>{
   const adult=adultAttachment||route.explicit&&(route.classification==='adult_intimacy'||route.classification==='explicit_adult'||route.classification==='fictional_violence');
   return adult?{contentRating:'explicit',visibilityScope:'all',moderationVersion:'private-adult-text-v1',adultAuthorized:true,safeBridge:'You and your companion shared a more intimate moment and grew closer.'}:safeMessagePolicy(route.resolvedMode==='standard'?'safe':'suggestive');
@@ -2126,7 +2143,8 @@ function streamDialogue({
   streamOutcome: { failed: boolean };
 }): Response {
   let connectionOpen = true;
-  const progressive=input.streamProtocol===2&&chatSpeedEnabled("STREAM_V2");
+  const iosStore=context.contentAccess?.clientSurface === 'ios';
+  const progressive=!iosStore&&input.streamProtocol===2&&chatSpeedEnabled("STREAM_V2");
   const turnAbort=new AbortController();
   if(runOptions.route.provider==='venice'||runOptions.route.provider==='wavespeed')runOptions.signal=turnAbort.signal;
   let primaryMessage: Record<string,unknown>|undefined;
@@ -2161,7 +2179,18 @@ function streamDialogue({
         const bufferedAdult =
           runOptions.route.classification === "adult_intimacy" ||
           runOptions.route.classification === "explicit_adult";
-        if (bufferedAdult) {
+        if (iosStore) {
+          const generated = await dialogue.generate(context, runOptions);
+          runMetadata = generated.metadata;
+          const moderationResult = await moderation.check(generated.text, {
+            ...runOptions.usageScope,
+            characterInstanceId: primarySpeakerId,
+            metadata: { direction: 'output', iosStore: true },
+          });
+          content = iosStoreEditorialTextAllowed(generated.text) && iosStoreTextApproved(moderationResult) && !containsSecretLikeValue(generated.text)
+            ? generated.text
+            : 'Let’s talk about something else.';
+        } else if (bufferedAdult) {
           let pending = "",
             approved = "",
             blockedCategories: string[] | null = null,
@@ -2342,7 +2371,7 @@ function streamDialogue({
             speakerSlug: context.character?.slug,
             directorUsed: context.director?.used === true,
             ...(input.messageAction==='continue'?{continuationOfMessageId:input.anchorMessageId}:{}),
-            ...assistantMessagePolicy(runOptions.route,content,carryoverOutputSafety),
+            ...(iosStore ? iosStoreTextPolicy : assistantMessagePolicy(runOptions.route,content,carryoverOutputSafety)),
           },
         });
         const assistantMessage = assistantCommit.message;

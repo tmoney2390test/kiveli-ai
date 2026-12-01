@@ -16,6 +16,10 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       asyncRoutes: { web: true, default: 'development' },
     },
   ],'expo-secure-store','expo-system-ui','expo-notifications',['expo-audio',{enableBackgroundPlayback:false}],'expo-image','expo-video',['expo-media-library',{photosPermission:'Choose a photo to share privately in Kivelle Chat.',savePhotosPermission:'Save Kivelle photos and videos to your Photos library.',granularPermissions:['photo','video']}],'@edkimmel/expo-audio-stream','expo-apple-authentication',['expo-image-picker',{photosPermission:'Choose a photo to share privately in Kivelle Chat.',cameraPermission:'Take a photo to share privately in Kivelle Chat.'}],['expo-splash-screen',{image:'./assets/icon-dark.png',imageWidth:180,resizeMode:'contain',backgroundColor:'#030014'}]],
+  // Store releases are reviewed with their embedded iOS bundle.
+  ...(process.env.EAS_BUILD_PLATFORM === 'ios' && process.env.EAS_BUILD_PROFILE === 'production'
+    ? { updates: { enabled: false } }
+    : {}),
   experiments: { typedRoutes: true },
   extra: {
     eas: {

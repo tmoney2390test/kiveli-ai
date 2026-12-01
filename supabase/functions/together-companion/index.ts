@@ -1,3 +1,4 @@
+import { isIosStoreRequest, projectIosStoreSnapshot, requireIosStoreInstance, requireIosStoreTemplate } from '../_shared/ios-store-safety.ts';
 import {z} from 'zod';
 import {authenticated,enforceRateLimit} from '../_shared/context.ts';
 import {parseBody} from '../_shared/body.ts';
@@ -21,6 +22,10 @@ serve(async(request,correlationId)=>{
   const{user,db}=await authenticated(request);
   await enforceRateLimit(db,user.id,'together_companion',30,3600);
   const input=await parseBody(request,schema);
+  const iosStore = isIosStoreRequest(request);
+  const project = (data: Record<string, unknown>) => iosStore ? projectIosStoreSnapshot(data) : data;
+  if (iosStore && input.action === 'set_active') await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+  if (iosStore && 'characterTemplateId' in input) await requireIosStoreTemplate(db, input.characterTemplateId);
   const now=new Date().toISOString();
   const continuity=await activeContinuity(db,user.id);
 
@@ -58,7 +63,7 @@ serve(async(request,correlationId)=>{
     await db.from('together_profiles').update({active_companion_instance_id:target.id,updated_at:now}).eq('user_id',user.id);
     await getActiveConversation(db,user.id,target.id,true);
     await track(db,user.id,'active_companion_switched',{continuity_id:continuity.id,from_character_id:previous??null,to_character_id:target.id,source:input.source});
-    return json({data:await buildSnapshot(db,user.id),correlationId},200,correlationId);
+    return json({data:project(await buildSnapshot(db,user.id)),correlationId},200,correlationId);
   }
 
   const{data:template}=await db.from('together_character_templates').select('*,together_character_versions(*)').eq('id',input.characterTemplateId).maybeSingle();
@@ -77,7 +82,7 @@ serve(async(request,correlationId)=>{
     // Inviting someone is a valid introduction, but it must not silently replace
     // the active companion or manufacture a separate direct conversation.
     await track(db,user.id,'group_invite_companion_prepared',{continuity_id:continuity.id,character_template_id:template.id,character_instance_id:instance.id});
-    return json({data:await buildSnapshot(db,user.id),correlationId},201,correlationId);
+    return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
   }
   await Promise.all([db.from('together_continuities').update({active_companion_instance_id:instance.id,updated_at:now}).eq('id',continuity.id).eq('user_id',user.id),db.from('together_profiles').update({active_companion_instance_id:instance.id,updated_at:now}).eq('user_id',user.id)]);
   const conversation=await getActiveConversation(db,user.id,instance.id,true);
@@ -106,5 +111,5 @@ serve(async(request,correlationId)=>{
   }
   await track(db,user.id,'companion_selected',{continuity_id:continuity.id,character_template_id:template.id,character_instance_id:instance.id,source:input.source});
   await track(db,user.id,'first_meeting_started',{character_instance_id:instance.id,source:input.source});
-  return json({data:await buildSnapshot(db,user.id),correlationId},201,correlationId);
+  return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
 });

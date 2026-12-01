@@ -1,3 +1,4 @@
+import { iosStoreMessageApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { imagePreviewUrl, signImagePreviews } from './media-image-previews.ts';
 import { issueAdultAssetUrl, type AdultAccessContext } from './web-adult-access.ts';
@@ -6,13 +7,14 @@ import { collapseRestrictedRuns, isSafelyVisible } from '../../../packages/toget
 export type ContentRating='safe'|'suggestive'|'explicit';
 export type VisibilityScope='all'|'web_adult';
 type Row=Record<string,unknown>;
-export type ConversationProjectionAccess={authorizedWebAdult:boolean;authorizedPrivateAdultText:boolean};
+export type ConversationProjectionAccess={authorizedWebAdult:boolean;authorizedPrivateAdultText:boolean;iosStore?:boolean};
 type ProjectionAccessInput=boolean|ConversationProjectionAccess;
 
 export function isSafePolicy(row:Row):boolean{return isSafelyVisible(row);}
 
 export function projectConversationRows(rows:Row[],accessInput:ProjectionAccessInput,characterName='your companion'):Row[]{
   const access=normalizeProjectionAccess(accessInput);
+  if(access.iosStore)return collapseRestrictedRuns(rows.map(stripIosStoreAttachments),run=>safeBridgeRow(run,characterName,true),iosStoreMessageApproved);
   if(access.authorizedWebAdult)return rows;
   return collapseRestrictedRuns(rows.map((row)=>isVisibleTextPolicy(row,access)?stripRestrictedRelations(row,access):row),(run)=>safeBridgeRow(run,characterName),(row)=>isVisibleTextPolicy(row,access));
 }
@@ -33,7 +35,7 @@ export async function signProjectedAttachments(db:SupabaseClient,rows:Row[],auth
   }))})));
 }
 
-export function safeSearchRows(rows:Row[],accessInput:ProjectionAccessInput):Row[]{const access=normalizeProjectionAccess(accessInput);return access.authorizedWebAdult?rows:rows.filter((row)=>isVisibleTextPolicy(row,access)).map((row)=>stripRestrictedRelations(row,access));}
+export function safeSearchRows(rows:Row[],accessInput:ProjectionAccessInput):Row[]{const access=normalizeProjectionAccess(accessInput);return access.iosStore?rows.filter(iosStoreMessageApproved).map(stripIosStoreAttachments):access.authorizedWebAdult?rows:rows.filter((row)=>isVisibleTextPolicy(row,access)).map((row)=>stripRestrictedRelations(row,access));}
 
 export function isTrustedPrivateAdultText(row:Row):boolean{
   const metadata=row.provider_metadata&&typeof row.provider_metadata==='object'&&!Array.isArray(row.provider_metadata)?row.provider_metadata as Row:{};
@@ -58,10 +60,13 @@ export function isTrustedPrivateAdultText(row:Row):boolean{
 function isVisibleTextPolicy(row:Row,access:ConversationProjectionAccess):boolean{return isSafePolicy(row)||(access.authorizedPrivateAdultText&&isTrustedPrivateAdultText(row));}
 function normalizeProjectionAccess(input:ProjectionAccessInput):ConversationProjectionAccess{return typeof input==='boolean'?{authorizedWebAdult:input,authorizedPrivateAdultText:false}:input;}
 
-function safeBridgeRow(run:Row[],characterName:string):Row{
+function stripIosStoreAttachments(row: Row): Row {
+  return { ...row, reply_to_message: null, attachments: [], together_conversation_attachments: [] };
+}
+function safeBridgeRow(run:Row[],characterName:string,iosStore=false):Row{
   const first=run[0]??{},last=run[run.length-1]??first;
   const approved=run.map((row)=>typeof row.safe_bridge==='string'?row.safe_bridge.trim():'').find((value)=>value.length>0&&value.length<=500);
-  const body=approved??'A portion of this conversation is unavailable in this app.';
+  const body=(iosStore?null:approved)??'A portion of this conversation is unavailable in this app.';
   const oldGeneric=body==='You and your companion shared a more intimate moment and grew closer.'||body==='You and your companions shared a more intimate moment and grew closer.';
   const generic=oldGeneric?`Some messages with ${characterName} are unavailable in this app.`:body;
   return{id:`bridge-${String(first.id??'start')}-${String(last.id??'end')}`,conversation_id:first.conversation_id,conversation_sequence:first.conversation_sequence,role:'system',content:`Messages unavailable\n\n${generic}`,delivery_status:'complete',moderation_status:'approved',content_rating:'safe',visibility_scope:'all',moderation_version:'safe-bridge-v1',created_at:first.created_at,updated_at:last.updated_at??last.created_at,provider_metadata:{systemEvent:'restricted_bridge'},together_conversation_attachments:[],together_message_reactions:[]};

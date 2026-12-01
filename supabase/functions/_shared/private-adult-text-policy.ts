@@ -72,7 +72,9 @@ export function resolvePrivateDialoguePolicy(input: {
     safetyDecision: { allowed: input.safetyAllowed },
   });
   const rollout = applyPrivateAdultTextRollout(policy, input.access.private_adult_text_mode);
-  const effectiveMode: DialogueContentMode = input.requestedMode !== 'explicit'
+  const effectiveMode: DialogueContentMode = input.access.client_surface === 'ios'
+    ? input.requestedMode === 'standard' ? 'standard' : 'romance'
+    : input.requestedMode !== 'explicit'
     ? input.requestedMode
     : rollout.generationAllowed
     ? 'explicit'

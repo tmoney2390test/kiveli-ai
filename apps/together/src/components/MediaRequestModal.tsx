@@ -1,3 +1,4 @@
+const isIosPortraitPicker = (platform: string): boolean => platform === 'ios';
 import { createVideoSubmissionIdentity } from '../lib/mediaRequestTransport';
 import { cachedVideoOptions } from '../lib/videoCatalog';
 import { VideoCreateFooter } from './VideoCreateFooter';
@@ -71,6 +72,19 @@ export function MediaRequestModal({visible,mode,character,conversationId,onPhoto
   const ideas=videoPromptIdeas(character.together_character_templates,selectedDirectVideoLocation(options,locationSource,locationId)?.name);
   const submitPhoto=()=>{const request=customPhotoRequestText(description);if(!request)return;setDescription('');onPhotoRequest(request);};
   const submitVideo=async()=>{if(!canCreate||!route||videoSubmitting.current)return;videoSubmitting.current=true;setSubmitting(true);setError(null);const input={characterInstanceId:character.id,conversationId,settings:{model:route.id,sound,resolution,duration:durationSeconds,expectedCredits:creditCost},aspectRatio,locationSource,...(locationSource==='place'&&locationId?{locationId}:{}),requestText:description.trim()};try{const result=await createDirectVideo({...input,requestId:videoSubmission.current.requestId(input)});videoSubmission.current.clear();onVideoCreated(result.media);}catch(cause){setError(cause instanceof Error?cause.message:'The video could not be started.');}finally{videoSubmitting.current=false;setSubmitting(false);}};
+  if (isIosPortraitPicker(Platform.OS)) return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <View style={styles.backdrop}>
+      <FrostedBackdrop intensity={34}/>
+      <FrostedSurface style={styles.modal}>
+        <Text style={styles.title}>Photo of {name}</Text>
+        <Text style={styles.muted}>Request a portrait in everyday clothes for 10 Kivelli Credits.</Text>
+        <Pressable accessibilityRole="button" style={styles.retryButton} onPress={() => onPhotoRequest('Take a portrait.')}>
+          <Text style={styles.retryText}>Request portrait · 10 credits</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" style={styles.cancel} onPress={onClose}><Text style={styles.cancelText}>Cancel</Text></Pressable>
+      </FrostedSurface>
+    </View>
+  </Modal>;
   return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
     <View accessibilityViewIsModal style={[styles.backdrop,compact&&styles.backdropCompact,{paddingBottom:compact?Math.max(8,insets.bottom):20}]}>
       <FrostedBackdrop intensity={34}/><Pressable accessibilityRole="button" accessibilityLabel="Close media options" style={StyleSheet.absoluteFill} onPress={onClose}/>

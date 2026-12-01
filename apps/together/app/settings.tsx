@@ -260,8 +260,8 @@ function ExperiencePanel({ snapshot, onRoute }: { snapshot: Snapshot; onRoute: (
   return <View style={styles.panel}><PanelHeading title="Chat & media" body="Choose how Kivelle communicates and which relationship experiences appear." /><SettingsGroup>
     <SettingsRow icon={<Heart />} title="Content preferences" body="Relationship tone and romantic interactions." value={snapshot.profile?.content_preferences?.romanceEnabled === false ? 'Friendship only' : 'Romance on'} onPress={() => onRoute('/content-settings')} />
     <SettingsRow icon={<Bell />} title="Notifications" body="Push alerts, initiative, reminders, and quiet hours." value={snapshot.notificationPreferences?.push_enabled ? 'On' : 'Off'} onPress={() => onRoute('/notifications')} />
-    <SettingsRow icon={<Camera />} title="Companion photos" body="Contextual photos and automatic photo moments." value={snapshot.profile?.photo_preferences?.companionPhotos === false ? 'Off' : 'On'} onPress={() => onRoute('/photo-settings')} />
-    <SettingsRow icon={<Volume2 />} title="Photos, video, voice & calls" body="Photo sharing, generated media, voice notes, autoplay, and live calls." value={`${enabledMedia}/5 on`} onPress={() => onRoute('/media-preferences')} />
+    {Platform.OS !== 'ios' && <><SettingsRow icon={<Camera />} title="Companion photos" body="Contextual photos and automatic photo moments." value={snapshot.profile?.photo_preferences?.companionPhotos === false ? 'Off' : 'On'} onPress={() => onRoute('/photo-settings')} />
+    <SettingsRow icon={<Volume2 />} title="Photos, video, voice & calls" body="Photo sharing, generated media, voice notes, autoplay, and live calls." value={`${enabledMedia}/5 on`} onPress={() => onRoute('/media-preferences')} /></>}
   </SettingsGroup><InfoCard title="Your controls are canonical">These settings constrain what Kivelle may generate. They never override character boundaries, relationship state, or safety rules.</InfoCard></View>;
 }
 

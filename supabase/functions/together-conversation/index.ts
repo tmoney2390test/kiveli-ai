@@ -1,3 +1,4 @@
+import { filterIosStoreConversations, projectIosStoreConversation, requireIosStoreConversation, requireIosStoreInstance, requireIosStoreTemplate } from '../_shared/ios-store-safety.ts';
 import {assertHomePlanWelcome} from '../_shared/character-homes.ts';
 import { contextCostActivation } from '../../../packages/together-domain/src/context-cost-confirmation.ts';
 import { contextPreferences, normalizeContextPreference } from '../../../packages/together-domain/src/chat-context.ts';
@@ -82,6 +83,14 @@ serve(async (request, correlationId) => {
     characterScopePromise??Promise.resolve(null),
     enforceRateLimit(db,user.id,`together_conversation_${input.action}`,requestLimit.limit,requestLimit.windowSeconds),
   ]);
+  const iosStore = adultAccess.client_surface === 'ios';
+  if (iosStore && 'characterInstanceId' in input) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
+  if (iosStore && 'conversationId' in input && input.conversationId) await requireIosStoreConversation(db, user.id, input.conversationId);
+  if (iosStore && input.action === 'open_from_world_pulse') await requireIosStoreTemplate(db, input.characterTemplateId);
+  if (iosStore && input.action === 'settings') {
+    input.contentMode = undefined;
+    input.veniceTestModel = undefined;
+  }
   const preparedAt=performance.now();
 
   if (input.action === 'management' || input.action === 'archive_many' || input.action === 'resume_saved') {
@@ -100,11 +109,12 @@ serve(async (request, correlationId) => {
   if (input.action === 'inbox') {
     const { data, error } = await db.from('together_conversations').select('*').eq('user_id', user.id).eq('continuity_id', continuity.id).is('archived_at', null).in('kind', ['direct', 'first_meeting','group']).order('last_message_at', { ascending: false, nullsFirst: false }).limit(100);
     if (error) throw new AppError('INTERNAL_ERROR', 'Messages could not be loaded.', 500, true);
-    const enriched = (data ?? []).map((conversation) => {
+    const visible = iosStore ? await filterIosStoreConversations(db, user.id, data ?? []) : data ?? [];
+    const enriched = visible.map((conversation) => {
       const unread = Boolean(conversation.last_assistant_message_at && (!conversation.last_read_at || new Date(conversation.last_assistant_message_at) > new Date(conversation.last_read_at)));
       // Inbox rows are always a privacy-safe projection. Full private context is
       // resolved only after the owned conversation and current roster are loaded.
-      return { ...projectConversation(conversation,false), unread };
+      return { ...(iosStore ? projectIosStoreConversation(conversation) : projectConversation(conversation,false)), unread };
     });
     await track(db, user.id, 'conversation_inbox_viewed', { conversationCount: enriched.length, version: 1 });
     return json({ data: enriched, correlationId }, 200, correlationId);
@@ -113,7 +123,8 @@ serve(async (request, correlationId) => {
   if (input.action === 'inbox_v2') {
     const { data, error } = await db.from('together_conversations').select('*').eq('user_id', user.id).eq('continuity_id', continuity.id).is('archived_at', null).in('kind', ['direct', 'first_meeting','group']).order('last_message_at', { ascending: false, nullsFirst: false }).order('id', { ascending: false }).range(input.offset, input.offset + input.limit);
     if (error) throw new AppError('INTERNAL_ERROR', 'Messages could not be loaded.', 500, true);
-    const page = (data ?? []).slice(0, input.limit);
+    const rawPage = (data ?? []).slice(0, input.limit);
+    const page = iosStore ? await filterIosStoreConversations(db, user.id, rawPage) : rawPage;
     const conversationIds = page.map((conversation) => String(conversation.id));
     const groupIds = page.filter((conversation) => conversation.kind === 'group').map((conversation) => String(conversation.id));
     const lastMessageTimes = [...new Set(page.map((conversation) => String(conversation.last_message_at ?? '')).filter(Boolean))];
@@ -198,7 +209,7 @@ serve(async (request, correlationId) => {
       const safePreview = restrictedInboxPreview(conversation, latestMetadataByConversation.get(conversationId));
       const currentPreview = webAdultInboxPreview(safePreview, webLatestByConversation.get(conversationId), adultAccess.authorized_web_adult);
       return {
-        ...projectConversation(currentPreview,false),
+        ...(iosStore ? projectIosStoreConversation(currentPreview) : projectConversation(currentPreview,false)),
         unread,
         ...(groupUnreadCount !== undefined ? { unread_count: groupUnreadCount } : {}),
         ...(lastSpeaker ? { last_speaker_character_instance_id: lastSpeaker.id, last_speaker_name: lastSpeaker.name } : {}),
@@ -218,7 +229,7 @@ serve(async (request, correlationId) => {
     })).filter((group) => Boolean(group.conversation));
     const hasMore = (data?.length ?? 0) > input.limit;
     await track(db, user.id, 'conversation_inbox_viewed', { conversationCount: enriched.length, offset: input.offset, hasMore });
-    return json({ data: { conversations: enriched, groups, pageInfo: { hasMore, nextOffset: hasMore ? input.offset + enriched.length : null } }, correlationId }, 200, correlationId);
+    return json({ data: { conversations: enriched, groups, pageInfo: { hasMore, nextOffset: hasMore ? input.offset + rawPage.length : null } }, correlationId }, 200, correlationId);
   }
 
   if (input.action === 'archived') {
@@ -273,10 +284,10 @@ serve(async (request, correlationId) => {
     const branchPrefix=(conversation.metadata as Record<string,unknown>|undefined)?.branchId&&(data??[]).length<fetchLimit
       ?await loadChatBranchPrefix(db,{userId:user.id,conversationId:String(conversation.id),limit:fetchLimit-(data??[]).length}):[];
     const readAt=performance.now(),raw=[...(data??[]),...branchPrefix] as Record<string,unknown>[];
-    const projected=projectConversationRows(raw,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized});
+    const projected=projectConversationRows(raw,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized,iosStore:adultAccess.client_surface==='ios'});
     const messages=await signProjectedAttachments(db,projected.slice(0,input.limit),adultAccess.authorized_web_adult,{request,access:adultAccess,userId:user.id});
     waitUntil(track(db,user.id,'conversation_opened',{characterInstanceId:input.characterInstanceId,conversationId:conversation.id}));
-    return timedJson({data:{conversation:projectConversation(conversation,adultTextAuthorized),messages,hasMore:raw.length===fetchLimit||projected.length>input.limit},correlationId},correlationId,{requestStarted,authenticatedAt,preparedAt,readAt});
+    return timedJson({data:{conversation:iosStore ? projectIosStoreConversation(conversation) : projectConversation(conversation,adultTextAuthorized),messages,hasMore:raw.length===fetchLimit||projected.length>input.limit},correlationId},correlationId,{requestStarted,authenticatedAt,preparedAt,readAt});
   }
 
   if (input.action === 'ensure') {
@@ -482,9 +493,9 @@ serve(async (request, correlationId) => {
       ]);
       if (olderPage.error || newerPage.error) throw new AppError('INTERNAL_ERROR', 'The surrounding conversation could not be loaded.', 500, true);
       const raw=[...(newerPage.data ?? []).reverse(), ...(olderPage.data ?? [])] as Record<string,unknown>[];
-      const projected=projectConversationRows(raw,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized});
+      const projected=projectConversationRows(raw,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized,iosStore:adultAccess.client_surface==='ios'});
       const messages=await signProjectedAttachments(db,projected,adultAccess.authorized_web_adult,{request,access:adultAccess,userId:user.id});
-      return json({ data: { messages, hasMore: (olderPage.data?.length ?? 0) === half + 1, conversation: projectConversation(owned,adultTextAuthorized), anchorMessageId: anchor.id, ...(replyStatus?{replyStatus}:{}) }, correlationId }, 200, correlationId);
+      return json({ data: { messages, hasMore: (olderPage.data?.length ?? 0) === half + 1, conversation: iosStore ? projectIosStoreConversation(owned) : projectConversation(owned,adultTextAuthorized), anchorMessageId: anchor.id, ...(replyStatus?{replyStatus}:{}) }, correlationId }, 200, correlationId);
     }
     const fetchLimit=adultTextAuthorized?input.limit+1:Math.min(241,Math.max(input.limit+1,input.limit*4));
     let query = db.from('together_messages').select('*,together_conversation_attachments(*),together_message_reactions(*)').eq('user_id', user.id).eq('conversation_id', input.conversationId).order('conversation_sequence', { ascending: false, nullsFirst: false }).order('created_at', { ascending: false }).order('id', { ascending: false }).limit(fetchLimit);
@@ -498,9 +509,9 @@ serve(async (request, correlationId) => {
         ...(input.beforeSequence!==undefined?{beforeSequence:input.beforeSequence}:{}),
         ...(input.before?{before:input.before}:{}),limit:fetchLimit-(data??[]).length}):[];
     const readAt=performance.now(),raw=[...(data??[]),...branchPrefix] as Record<string,unknown>[];
-    const projected=projectConversationRows(raw,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized});
+    const projected=projectConversationRows(raw,{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized,iosStore:adultAccess.client_surface==='ios'});
     const messages=await signProjectedAttachments(db,projected.slice(0,input.limit),adultAccess.authorized_web_adult,{request,access:adultAccess,userId:user.id});
-    return timedJson({ data: { messages, hasMore: raw.length===fetchLimit||projected.length>input.limit, conversation: projectConversation(owned,adultTextAuthorized), ...(replyStatus?{replyStatus}:{}) }, correlationId },correlationId,{requestStarted,authenticatedAt,preparedAt,readAt});
+    return timedJson({ data: { messages, hasMore: raw.length===fetchLimit||projected.length>input.limit, conversation: iosStore ? projectIosStoreConversation(owned) : projectConversation(owned,adultTextAuthorized), ...(replyStatus?{replyStatus}:{}) }, correlationId },correlationId,{requestStarted,authenticatedAt,preparedAt,readAt});
   }
 
   if (input.action === 'search') {
@@ -513,7 +524,7 @@ serve(async (request, correlationId) => {
     const { data, error } = await query;
     if (error) throw new AppError('INTERNAL_ERROR', 'Conversation search is unavailable.', 500, true);
     await track(db, user.id, 'conversation_search_used', { resultCount: data?.length ?? 0 });
-    return json({ data: safeSearchRows(data??[],{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized}), correlationId }, 200, correlationId);
+    return json({ data: safeSearchRows(data??[],{authorizedWebAdult:adultAccess.authorized_web_adult,authorizedPrivateAdultText:adultTextAuthorized,iosStore:adultAccess.client_surface==='ios'}), correlationId }, 200, correlationId);
   }
 
   if (input.action === 'reset') {
@@ -587,7 +598,7 @@ serve(async (request, correlationId) => {
     if(previousDynamism!==chatDynamism)await track(db,user.id,'chat_dynamism_changed',{conversationId:conversation.id,conversationMode:'direct',previousValue:previousDynamism,nextValue:chatDynamism});
     if(previousReasoning!==storedReasoning)await track(db,user.id,'reasoning_preference_changed',{conversationId:conversation.id,conversationMode:'direct',previousValue:previousReasoning,nextValue:storedReasoning});
     const adultTextAuthorized=await privateTextProjectionAuthorizedForConversation({db,userId:user.id,continuityId:continuity.id,conversation:data,access:adultAccess});
-    return json({ data: projectConversation(data,adultTextAuthorized), correlationId }, 200, correlationId);
+    return json({ data: iosStore ? projectIosStoreConversation(data) : projectConversation(data,adultTextAuthorized), correlationId }, 200, correlationId);
   }
   if (input.action === 'read') {
     const now = new Date().toISOString();

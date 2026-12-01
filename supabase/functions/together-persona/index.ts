@@ -1,3 +1,4 @@
+import { isIosStoreRequest, projectIosStoreSnapshot } from '../_shared/ios-store-safety.ts';
 import { createPersonaOnce } from '../_shared/persona-create.ts';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -27,7 +28,8 @@ const schema=z.discriminatedUnion('action',[
 ]);
 
 serve(async(request,correlationId)=>{
-  const{user,db}=await authenticated(request);const input=await parseBody(request,schema);await enforceRateLimit(db,user.id,`together_persona_${input.action}`,30,3600);const now=new Date().toISOString();
+  const{user,db}=await authenticated(request);
+  const project = (data: Record<string, unknown>) => isIosStoreRequest(request) ? projectIosStoreSnapshot(data) : data;const input=await parseBody(request,schema);await enforceRateLimit(db,user.id,`together_persona_${input.action}`,30,3600);const now=new Date().toISOString();
   if(input.action==='create'){
     validatePersonaAvatarPath(user.id,input.appearanceConfig.avatarPath);
     if(input.appearanceConfig.avatarPath)await validatePrivateAvatarJpeg(db,input.appearanceConfig.avatarPath);
@@ -42,12 +44,12 @@ serve(async(request,correlationId)=>{
   }
   if(input.action==='start_life'){
     const{data:persona}=await db.from('together_user_personas').select('*').eq('id',input.personaId).eq('user_id',user.id).maybeSingle();if(!persona)throw new AppError('NOT_FOUND','That Persona is unavailable.',404);
-    const{data:existingLife}=await db.from('together_continuities').select('id,active_companion_instance_id').eq('user_id',user.id).eq('persona_id',persona.id).neq('kind','branch').maybeSingle();if(existingLife){await activateLife(db,user.id,existingLife.id,existingLife.active_companion_instance_id??null,now);return json({data:await buildSnapshot(db,user.id),correlationId},200,correlationId);}
+    const{data:existingLife}=await db.from('together_continuities').select('id,active_companion_instance_id').eq('user_id',user.id).eq('persona_id',persona.id).neq('kind','branch').maybeSingle();if(existingLife){await activateLife(db,user.id,existingLife.id,existingLife.active_companion_instance_id??null,now);return json({data:project(await buildSnapshot(db,user.id)),correlationId},200,correlationId);}
     const subscription=await resolveSubscriptionState(db,user.id);await enforceLifeLimit(db,user.id,subscription.capabilities);
-    const{data,error}=await db.from('together_continuities').insert({user_id:user.id,persona_id:persona.id,kind:'alternate',title:input.title??`${persona.display_name}'s Life`,metadata:{createdFrom:'persona_picker',contextVersion:1}}).select('*,together_user_personas(*)').single();if(error||!data){if(error?.code==='23505'){const{data:raced}=await db.from('together_continuities').select('id,active_companion_instance_id').eq('user_id',user.id).eq('persona_id',persona.id).neq('kind','branch').maybeSingle();if(raced){await activateLife(db,user.id,raced.id,raced.active_companion_instance_id??null,now);return json({data:await buildSnapshot(db,user.id),correlationId},200,correlationId);}}throw new AppError('INTERNAL_ERROR','That Alternate Life could not be started.',500,true);}await activateLife(db,user.id,data.id,null,now);await track(db,user.id,'alternate_life_created',{continuity_id:data.id,persona_id:persona.id,tier:subscription.tier});return json({data:await buildSnapshot(db,user.id),correlationId},201,correlationId);
+    const{data,error}=await db.from('together_continuities').insert({user_id:user.id,persona_id:persona.id,kind:'alternate',title:input.title??`${persona.display_name}'s Life`,metadata:{createdFrom:'persona_picker',contextVersion:1}}).select('*,together_user_personas(*)').single();if(error||!data){if(error?.code==='23505'){const{data:raced}=await db.from('together_continuities').select('id,active_companion_instance_id').eq('user_id',user.id).eq('persona_id',persona.id).neq('kind','branch').maybeSingle();if(raced){await activateLife(db,user.id,raced.id,raced.active_companion_instance_id??null,now);return json({data:project(await buildSnapshot(db,user.id)),correlationId},200,correlationId);}}throw new AppError('INTERNAL_ERROR','That Alternate Life could not be started.',500,true);}await activateLife(db,user.id,data.id,null,now);await track(db,user.id,'alternate_life_created',{continuity_id:data.id,persona_id:persona.id,tier:subscription.tier});return json({data:project(await buildSnapshot(db,user.id)),correlationId},201,correlationId);
   }
   if(input.action==='switch_life'){
-    const continuity=await continuityById(db,user.id,input.continuityId);if(!continuity)throw new AppError('NOT_FOUND','That Kivelle Life is unavailable.',404);await activateLife(db,user.id,continuity.id,continuity.active_companion_instance_id??null,now);await track(db,user.id,'continuity_switched',{continuity_id:continuity.id,kind:continuity.kind});return json({data:await buildSnapshot(db,user.id),correlationId},200,correlationId);
+    const continuity=await continuityById(db,user.id,input.continuityId);if(!continuity)throw new AppError('NOT_FOUND','That Kivelle Life is unavailable.',404);await activateLife(db,user.id,continuity.id,continuity.active_companion_instance_id??null,now);await track(db,user.id,'continuity_switched',{continuity_id:continuity.id,kind:continuity.kind});return json({data:project(await buildSnapshot(db,user.id)),correlationId},200,correlationId);
   }
   if(input.action==='delete_life'){
     const current=await activeContinuity(db,user.id),target=await continuityById(db,user.id,input.continuityId);if(!target)throw new AppError('NOT_FOUND','That Kivelle Life is unavailable.',404);if(target.kind==='main')throw new AppError('CONFLICT','Main Life cannot be deleted.',409);

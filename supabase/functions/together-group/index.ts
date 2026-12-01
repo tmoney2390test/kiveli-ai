@@ -1,3 +1,4 @@
+import { projectIosStoreConversation, requireIosStoreCharacter, requireIosStoreConversation, requireIosStoreInstance } from '../_shared/ios-store-safety.ts';
 import { imagePreviewUrl, signImagePreviews } from '../_shared/media-image-previews.ts';
 import { contextCostActivation } from '../../../packages/together-domain/src/context-cost-confirmation.ts';
 import { contextPreferences, normalizeContextPreference } from '../../../packages/together-domain/src/chat-context.ts';
@@ -118,6 +119,9 @@ serve(async (request, correlationId) => {
   const input = await parseBody(request, schema);
   const continuity = await activeContinuity(db, user.id);
   const subscription = await requireGroupChatAccess(db, user.id);
+  const iosStore = adultAccess.client_surface === 'ios';
+  if (iosStore && 'conversationId' in input) await requireIosStoreConversation(db, user.id, input.conversationId);
+  if (iosStore && 'characterInstanceId' in input) await requireIosStoreInstance(db, user.id, input.characterInstanceId);
   if (input.action === "create" || input.action === "create_from_scene" || input.action === "create_from_world_pulse") {
     if (input.action === "create_from_world_pulse" && !worldPulseV2Enabled()) throw new AppError("NOT_FOUND", "World Pulse is unavailable.", 404);
     const pulse = input.action === "create_from_world_pulse"
@@ -162,6 +166,7 @@ serve(async (request, correlationId) => {
       for (const participant of pulse.participants) {
         const template = pulse.templates.get(String(participant.character_template_id));
         if (!template) throw new AppError("CONFLICT", "A companion in this event is unavailable.", 409);
+        if (iosStore) requireIosStoreCharacter(template);
         const instance = await ensurePulseInstance({ db, userId: user.id, continuityId: continuity.id, occurrence: pulse.occurrence, template });
         ids.push(String(instance.id));
       }
@@ -202,6 +207,7 @@ serve(async (request, correlationId) => {
         400,
       );
     }
+    if (iosStore) for (const id of ids) await requireIosStoreInstance(db, user.id, id);
     const instances = await eligibleGroupInstances(
       db,
       user.id,
@@ -975,12 +981,12 @@ async function groupDetail(
     conversationEvents = [...(eventResult.data ?? [])].reverse();
   }
   return {
-    conversation:projectGroupConversation(conversation,adultTextAuthorized),
+    conversation:security?.access.client_surface === 'ios' ? projectIosStoreConversation(conversation) : projectGroupConversation(conversation,adultTextAuthorized),
     participants,
     messages,
     reactions,
-    generatedMedia,
-    mediaOffers,
+    generatedMedia: security?.access.client_surface === 'ios' ? [] : generatedMedia,
+    mediaOffers: security?.access.client_surface === 'ios' ? [] : mediaOffers,
     sharedPlans,
     conversationActions,
     conversationEvents,
@@ -1015,7 +1021,7 @@ async function groupMessagePage(
   else if (before) query = query.lt("created_at", before);
   const { data, error } = await query;
   if (error) throw new AppError("INTERNAL_ERROR", "Group messages could not be loaded.", 500, true);
-  const rows = data ?? [],projected=projectConversationRows(rows as Record<string,unknown>[],{authorizedWebAdult:security?.access.authorized_web_adult===true,authorizedPrivateAdultText:adultTextAuthorized}), hasMore = rows.length > limit||projected.length>limit, messages = [...projected.slice(0, limit)].reverse(), ids = messages.filter((message:any)=>!String(message.id).startsWith('bridge-')).map((message: any) => String(message.id));
+  const rows = data ?? [],projected=projectConversationRows(rows as Record<string,unknown>[],{authorizedWebAdult:security?.access.authorized_web_adult===true,authorizedPrivateAdultText:adultTextAuthorized,iosStore:security?.access.client_surface==='ios'}), hasMore = rows.length > limit||projected.length>limit, messages = [...projected.slice(0, limit)].reverse(), ids = messages.filter((message:any)=>!String(message.id).startsWith('bridge-')).map((message: any) => String(message.id));
   const [reactionResult, mediaResult, offerResult] = ids.length
     ? await Promise.all([
       db.from("together_message_reactions").select("*").eq("conversation_id", conversationId).in("message_id", ids).order("created_at"),
@@ -1026,7 +1032,7 @@ async function groupMessagePage(
   const failed = [reactionResult, mediaResult, offerResult].find((result: any) => result.error);
   if (failed?.error) throw new AppError("INTERNAL_ERROR", "Group message details could not be loaded.", 500, true);
   const signed = await signGroupAssets(db, messages, mediaResult.data ?? [],security);
-  return { messages: signed.messages, reactions: reactionResult.data ?? [], generatedMedia: signed.media, mediaOffers: offerResult.data ?? [], hasMore };
+  return { messages: signed.messages, reactions: reactionResult.data ?? [], generatedMedia: security?.access.client_surface === 'ios' ? [] : signed.media, mediaOffers: security?.access.client_surface === 'ios' ? [] : offerResult.data ?? [], hasMore };
 }
 
 async function groupChanges(db: any, userId: string, continuityId: string, conversation: any, since: string,security?:{request:Request;access:AdultAccessContext;userId:string}) {
@@ -1044,10 +1050,10 @@ async function groupChanges(db: any, userId: string, continuityId: string, conve
   ]);
   const failed = [messageResult, reactionResult, mediaResult, offerResult, planResult, actionResult, eventResult, conversationResult].find((result: any) => result.error);
   if (failed?.error) throw new AppError("INTERNAL_ERROR", "The group could not catch up.", 500, true);
-  const projected=projectConversationRows(messageResult.data??[],{authorizedWebAdult:security?.access.authorized_web_adult===true,authorizedPrivateAdultText:adultTextAuthorized});
+  const projected=projectConversationRows(messageResult.data??[],{authorizedWebAdult:security?.access.authorized_web_adult===true,authorizedPrivateAdultText:adultTextAuthorized,iosStore:security?.access.client_surface==='ios'});
   const signed = await signGroupAssets(db, projected, mediaResult.data ?? [],security);
   const reactions=await projectReactions(db,reactionResult.data??[],adultTextAuthorized);
-  return { conversation: projectGroupConversation(conversationResult.data ?? conversation,adultTextAuthorized), messages: signed.messages, reactions, generatedMedia: signed.media, mediaOffers: offerResult.data ?? [], sharedPlans: (planResult.data ?? []).map(decorateGroupPlan), conversationActions: actionResult.data ?? [], conversationEvents: eventResult.data ?? [], syncedAt };
+  return { conversation: projectGroupConversation(conversationResult.data ?? conversation,adultTextAuthorized), messages: signed.messages, reactions, generatedMedia: security?.access.client_surface === 'ios' ? [] : signed.media, mediaOffers: security?.access.client_surface === 'ios' ? [] : offerResult.data ?? [], sharedPlans: (planResult.data ?? []).map(decorateGroupPlan), conversationActions: actionResult.data ?? [], conversationEvents: eventResult.data ?? [], syncedAt };
 }
 
 function decorateGroupPlan(plan: any) {
