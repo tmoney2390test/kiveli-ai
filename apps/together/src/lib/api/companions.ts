@@ -1,7 +1,7 @@
 import type { Snapshot } from '../../types';
 import { withIdempotentRetry } from '../requestRetry';
 import { coalesceSimulationRequest } from '../simulationRequests';
-import { invoke } from './transport';
+import { invoke, invokeWithTimeout } from './transport';
 export const setActiveCompanion = (
   characterInstanceId: string,
   source: 'home_switcher' | 'discover_profile' | 'companion_manager' = 'home_switcher',
@@ -11,7 +11,7 @@ export const meetCompanion = (
   source: 'onboarding' | 'discover_profile' | 'group_invite' = 'discover_profile',
 ) =>
   withIdempotentRetry(
-    () => invoke<Snapshot>('together-companion', { action: 'meet', characterTemplateId, source }),
+    () => invokeWithTimeout<Snapshot>('together-companion', { action: 'meet', characterTemplateId, source }, 20_000),
     { attempts: 2, delayMs: 220 },
   );
 export const setCharacterFavorite = (

@@ -11,6 +11,12 @@ const message = (input: Partial<Message> & Pick<Message, "id" | "role">): Messag
 });
 
 describe("message reconciliation", () => {
+  it('clears a cached unavailable notice when its opening greeting becomes visible', () => {
+    const greeting = message({ id: 'greeting', role: 'assistant', provider_metadata: { systemEvent: 'conversation_opening' } });
+    const oldNotice = message({ id: 'bridge-greeting-greeting', role: 'system', provider_metadata: { systemEvent: 'restricted_bridge' } });
+    const otherNotice = { ...oldNotice, id: 'bridge-later-later' };
+    expect(reconcileMessages([oldNotice, otherNotice], [greeting])).toEqual([otherNotice, greeting]);
+  });
   it('keeps unchanged history by reference without serializing every old message again', () => {
     let serializations = 0;
     const history = Array.from({ length: 500 }, (_, index) => ({

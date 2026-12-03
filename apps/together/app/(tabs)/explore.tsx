@@ -34,7 +34,8 @@ import{KIVELLI_IMAGE_PLACEHOLDER}from'../../src/lib/imageWarmup';
 import{useSurfaceReadyTiming}from'../../src/components/ClientPerformanceBridge';
 import{naturalizeCharacterEventSummary,naturalizeCharacterEventTitle}from'@together/domain/src/character-language';
 import{updateLocalRouteParamsOnWeb}from'../../src/lib/appNavigation';
-import{EXPLORE_VISIBLE_INTENTS,exploreIntentSections,exploreResponsiveLayout,normalizeVisibleExploreIntent}from'../../src/lib/exploreLayout';
+import{exploreIntentSections,exploreResponsiveLayout,normalizeVisibleExploreIntent,visibleExploreIntents}from'../../src/lib/exploreLayout';
+import{canBrowseScenarios}from'../../src/lib/iosStoreRoutes';
 import{isSubscriberEarlyAccessWorld,isWorldCatalogVisible}from'@together/domain/src/world-access';
 import{subscriptionHref}from'../../src/lib/subscriptionPresentation';
 import{useWorldPulse}from'../../src/hooks/useWorldPulse';
@@ -50,7 +51,8 @@ const EMPTY_FAVORITE_IDS:string[]=[];
 const EXPLORE_REFRESH_TTL=10*60*1000;
 const DEFAULT_PREFERENCE:ExplorePreference={worldSlug:null,intent:'for_you',scrollY:0};
 const intentIcons:Record<Exclude<ExploreIntent,'worlds'|'tonight'>,typeof Sparkles>={for_you:Sparkles,scenarios:BookOpen,people:UsersRound,places:MapPin};
-const intents=EXPLORE_VISIBLE_INTENTS.map((item)=>({...item,icon:intentIcons[item.id]}));
+const scenariosAvailable=canBrowseScenarios(Platform.OS);
+const intents=visibleExploreIntents(scenariosAvailable).map((item)=>({...item,icon:intentIcons[item.id]}));
 let lastExploreCatalogRefresh:{scope:string;at:number}|null=null;
 
 export default function Explore(){
@@ -100,7 +102,12 @@ export default function Explore(){
     let active=true;
     setPreferenceReady(false);
     restoredScroll.current=false;
-    void readExplorePreference(preferenceScope).then((saved)=>{if(active){setPreference(saved);setPreferenceReady(true);}});
+    void readExplorePreference(preferenceScope).then((saved)=>{
+      if (!active) return;
+      const intent = normalizeVisibleExploreIntent(saved.intent, scenariosAvailable);
+      setPreference(intent === saved.intent ? saved : { ...saved, intent, scrollY: 0 });
+      setPreferenceReady(true);
+    });
     return()=>{active=false;};
   },[preferenceScope]);
   useEffect(()=>{if(requestedWorld&&requestedWorld.id!==browsedWorldId)setBrowsedWorldId(requestedWorld.id);},[requestedWorld?.id,browsedWorldId,setBrowsedWorldId]);
@@ -152,8 +159,8 @@ export default function Explore(){
   const localCompanion=characterCanPlanInWorld(snapshot,companion,selectedWorld.id)?companion:undefined;
   const normalizedQuery=query.trim().toLowerCase();
   const searching=Boolean(normalizedQuery);
-  const selectedIntent=normalizeVisibleExploreIntent(preference.intent);
-  const sections=exploreIntentSections(selectedIntent,searching);
+  const selectedIntent=normalizeVisibleExploreIntent(preference.intent,scenariosAvailable);
+  const sections=exploreIntentSections(selectedIntent,searching,scenariosAvailable);
   const fullPeopleCatalog=selectedIntent==='people'||searching&&selectedIntent==='for_you';
   const context=buildExploreContext(snapshot,localCompanion,selectedWorld.id,{gender:fullPeopleCatalog?'any':gender,limit:Math.max(80,snapshot.discoverableCharacters.length),includeActive:fullPeopleCatalog});
   const matchingPeople=sortCompanionResults(context.people.filter((person)=>(!fullPeopleCatalog||gender==='any'||featuredCompanionGender(person)===gender)

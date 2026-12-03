@@ -9,16 +9,20 @@ export const EXPLORE_VISIBLE_INTENTS:ReadonlyArray<{id:VisibleExploreIntent;labe
   {id:'places',label:'Places'},
 ];
 
-export function normalizeVisibleExploreIntent(intent:ExploreIntent):VisibleExploreIntent{
-  return intent==='worlds'||intent==='tonight'?'for_you':intent;
+export function visibleExploreIntents(scenariosAvailable: boolean) {
+  return scenariosAvailable ? EXPLORE_VISIBLE_INTENTS : EXPLORE_VISIBLE_INTENTS.filter(({ id }) => id !== 'scenarios');
 }
 
-export function exploreIntentSections(intent:VisibleExploreIntent,searching:boolean){
+export function normalizeVisibleExploreIntent(intent:ExploreIntent, scenariosAvailable = true):VisibleExploreIntent{
+  return intent==='worlds'||intent==='tonight'||(intent==='scenarios'&&!scenariosAvailable)?'for_you':intent;
+}
+
+export function exploreIntentSections(intent:VisibleExploreIntent,searching:boolean,scenariosAvailable = true){
   return{
     recommendations:intent==='for_you'&&!searching,
     events:intent==='for_you'&&!searching,
     people:intent==='for_you'||intent==='people',
-    scenarios:intent==='scenarios'||intent==='for_you'&&!searching,
+    scenarios:scenariosAvailable&&(intent==='scenarios'||intent==='for_you'&&!searching),
     places:intent==='for_you'||intent==='places',
     worlds:intent==='for_you',
   };

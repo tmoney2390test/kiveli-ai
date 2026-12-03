@@ -1,7 +1,17 @@
 import{describe,expect,it}from'vitest';
-import{EXPLORE_VISIBLE_INTENTS,exploreIntentSections,exploreResponsiveLayout,normalizeVisibleExploreIntent}from'./exploreLayout';
+import{EXPLORE_VISIBLE_INTENTS,exploreIntentSections,exploreResponsiveLayout,normalizeVisibleExploreIntent,visibleExploreIntents}from'./exploreLayout';
+import{canBrowseScenarios}from'./iosStoreRoutes';
 
 describe('Explore responsive layout',()=>{
+  it('omits Scenarios on iOS even with a saved Scenarios selection', () => {
+    const canBrowse = canBrowseScenarios('ios');
+    const intent = normalizeVisibleExploreIntent('scenarios', canBrowse);
+    expect(visibleExploreIntents(canBrowse).map(item => item.id)).toEqual(['for_you', 'people', 'places']);
+    expect(intent).toBe('for_you');
+    expect(exploreIntentSections(intent, false, canBrowse)).toMatchObject({ scenarios: false, people: true, places: true });
+    expect(visibleExploreIntents(canBrowseScenarios('web'))).toEqual(EXPLORE_VISIBLE_INTENTS);
+    expect(visibleExploreIntents(canBrowseScenarios('android'))).toEqual(EXPLORE_VISIBLE_INTENTS);
+  });
   it('replaces Tonight with Scenarios and migrates old selections to For you',()=>{
     expect(EXPLORE_VISIBLE_INTENTS).toEqual([
       {id:'for_you',label:'For you'},

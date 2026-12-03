@@ -4,6 +4,8 @@ import { clearSessionForApiFailure } from '../authSession';
 import { ensureAiConsent, invalidateAiConsent, needsClientAiConsentCheck } from '../aiConsent';
 import { performanceSurfaces, queueClientPerformance } from './telemetry';
 import { nativePlatformHeaders } from './clientPlatform';
+import { throwIfRequestAborted } from '../requestAbort';
+import { scheduleForegroundTimeout } from '../webPageLifecycle';
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -60,6 +62,28 @@ async function requireFeatureConsent(): Promise<void> {
     );
   }
 }
+
+export async function invokeWithTimeout<T>(
+  name: string,
+  body: unknown,
+  timeoutMs: number,
+  method: 'GET' | 'POST' = 'POST',
+): Promise<T> {
+  const controller = new AbortController();
+  let cancelTimeout: (() => void) | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    cancelTimeout = scheduleForegroundTimeout(() => {
+      reject(new ApiError('This is taking longer than expected. Please try again.', 'REQUEST_TIMEOUT', true));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([invoke<T>(name, body, method, { signal: controller.signal }), timeout]);
+  } finally {
+    cancelTimeout?.();
+  }
+}
+
 export async function invoke<T>(
   name: string,
   body?: unknown,
@@ -78,10 +102,12 @@ export async function invoke<T>(
       : method.toLowerCase();
   let response: Response | undefined;
   try {
+    const accessToken = await token();
+    throwIfRequestAborted(options.signal);
     response = await fetch(`${supabaseUrl}/functions/v1/${name}`, {
       method,
       headers: {
-        Authorization: `Bearer ${await token()}`,
+        Authorization: `Bearer ${accessToken}`,
         apikey: supabasePublishableKey,
         'Content-Type': 'application/json',
         'x-kivelle-timezone': deviceTimezone(),
@@ -98,6 +124,7 @@ export async function invoke<T>(
         correlationId?: string;
       };
     };
+    throwIfRequestAborted(options.signal);
     if (!response.ok) {
       if (
         payload.error?.code === 'SCENARIO_PAUSE_REQUIRED' && body && typeof body === 'object' &&

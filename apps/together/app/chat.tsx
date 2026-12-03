@@ -13,6 +13,7 @@ import { canPreviewCharacterBlueprint } from '@together/domain/src/character-blu
 import { createRealtimeChannel } from '../src/lib/realtimeChannel';
 import { SchedulePauseControl } from '../src/components/settings/SchedulePauseControl';
 import { ScenarioConversationBanner } from '../src/components/ScenarioConversationBanner';
+import { canBrowseScenarios } from '../src/lib/iosStoreRoutes';
 import { WorldPulseConversationBanner } from '../src/components/WorldPulseConversationBanner';
 import { photoRequestRestriction, PHOTO_CONTENT_BLOCKED, PHOTO_REQUEST_BLOCKED_MESSAGE } from '@together/domain/src/photo-request-policy';
 import { useChatInboxNavigation } from '../src/hooks/useChatInboxNavigation';
@@ -1662,7 +1663,7 @@ function ChatSession() {
         <JumpToLatestButton visible={!showPlans&&showJumpToLatest} bottom={width<720?floatingComposerHeight+12:92} onPress={jumpToLatest}/>
         {showActivities&&activeSharedPlan?<Suspense fallback={null}><PlanActivityPicker key={`${conversation.id}:${activeSharedPlan.id}`} currentActivity={activeSharedPlan.activity_key} locationName={activeSharedPlan.together_locations?.name??location} options={snapshot.locations.find(place=>place.id===activeSharedPlan.location_id)?.possible_activities??interactionCandidates.map(item=>item.label)} disabled={replyPending||interactionLoading||Boolean(planActionBusyId)} onSave={savePlanActivity} onClose={()=>setShowActivities(false)}/></Suspense>:null}
         {conversation ? <>
-          {Platform.OS !== 'ios' ? (
+          {canBrowseScenarios(Platform.OS) ? (
             <ScenarioConversationBanner conversationId={conversation.id} scope={snapshot.activeContinuity?.id ?? ''} />
           ) : null}
           {conversation.metadata?.worldPulseOccurrenceId ? (

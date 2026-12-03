@@ -24,6 +24,7 @@ import { useTogether } from '../src/store/useTogether';
 import type { World } from '../src/types';
 import { colors, radius, spacing, typography } from '../src/theme';
 import { updateLocalRouteParamsOnWeb } from '../src/lib/appNavigation';
+import { canBrowseScenarios } from '../src/lib/iosStoreRoutes';
 import { canAccessWorld } from '../src/lib/place';
 import { subscriptionHref } from '../src/lib/subscriptionPresentation';
 import { accountGenderValues, normalizePersonaDisplayName, type AccountGender } from '@together/domain/src/account-onboarding';
@@ -48,6 +49,7 @@ export default function ChooseCompanion() {
   const { signOut } = useAuth();
   const catalogError=useTogether((state)=>state.error);
   const [scenarioTab,setScenarioTab]=useState(false);
+  const scenariosAvailable = canBrowseScenarios(Platform.OS);
   const [step, setStep] = useState<OnboardingStep>(()=>resolveCompanionOnboardingStep(params.step));
   const [aboutName, setAboutName] = useState('');
   const [aboutGender, setAboutGender] = useState<AccountGender | null>(null);
@@ -284,17 +286,17 @@ export default function ChooseCompanion() {
           <Text style={styles.previewHint}>Tap to choose · double-tap or hold to read their bio</Text>
         </View>
 
-        <View accessibilityRole="tablist" style={styles.tabs}>
+        {scenariosAvailable ? <View accessibilityRole="tablist" style={styles.tabs}>
           <Pressable accessibilityRole="tab" accessibilityState={{ selected: !scenarioTab }} onPress={()=>setScenarioTab(false)} style={[styles.tab, !scenarioTab&&styles.tabActive]}><Text style={[styles.tabText, styles.tabTextActive]}>Characters</Text></Pressable>
           <Pressable accessibilityRole="tab" accessibilityLabel="Scenarios" accessibilityState={{ selected: scenarioTab }} onPress={()=>setScenarioTab(true)} style={[styles.tab,scenarioTab&&styles.tabActive]}><Text style={styles.tabText}>Scenarios</Text></Pressable>
-        </View>
+        </View> : null}
 
         <View style={styles.peopleHeading}>
           <Text style={styles.peopleLabel}>{selectedWorld?.name.toUpperCase()}</Text>
           <CompanionGenderToggle value={gender} onChange={setGender} />
         </View>
 
-        {scenarioTab&&selectedWorld?<ScenarioBrowser worldId={selectedWorld.id} gender={gender} onboarding/>:<>{visibleCompanions.length ? <View style={styles.peopleGrid} accessibilityRole="radiogroup" accessibilityLabel={`Characters in ${selectedWorld?.name ?? 'this world'}`}>
+        {scenariosAvailable&&scenarioTab&&selectedWorld?<ScenarioBrowser worldId={selectedWorld.id} gender={gender} onboarding/>:<>{visibleCompanions.length ? <View style={styles.peopleGrid} accessibilityRole="radiogroup" accessibilityLabel={`Characters in ${selectedWorld?.name ?? 'this world'}`}>
           {visibleCompanions.map((person) => <CompanionCard key={person.id} person={person} desktop={desktop} selected={person.id === selectedCompanionId} busy={busy && person.id === selectedCompanionId} onPress={() => pressCompanion(person)} onLongPress={() => previewFromLongPress(person)} onPreview={() => setPreviewCompanion(person)} />)}
         </View> : <FrostedSurface intensity={70} style={styles.emptyState}><Sparkles size={20} color={colors.violet} /><Text style={styles.emptyTitle}>No characters match this filter</Text><Text style={styles.emptyBody}>Choose All or try another gender.</Text></FrostedSurface>}
 

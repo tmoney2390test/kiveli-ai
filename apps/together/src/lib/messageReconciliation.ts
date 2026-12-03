@@ -12,7 +12,14 @@ export function reconcileMessages(
   removeIds: string[] = [],
 ): Message[] {
   const removed = new Set(removeIds);
-  const result = current.filter((message) => !removed.has(message.id));
+  // A freshly loaded greeting supersedes the old notice for that exact row.
+  // A notice covering more than one message still applies to the others.
+  const openingNotices = new Set(incoming
+    .filter((message) => message.role === 'assistant' && message.provider_metadata?.systemEvent === 'conversation_opening')
+    .map((message) => `${message.conversation_id}:bridge-${message.id}-${message.id}`));
+  const result = current.filter((message) => !removed.has(message.id)
+    && !(message.role === 'system' && message.provider_metadata?.systemEvent === 'restricted_bridge'
+      && openingNotices.has(`${message.conversation_id}:${message.id}`)));
   for (const message of incoming) {
     const index = result.findIndex((candidate) => sameLogicalMessage(candidate, message));
     if (index >= 0) {

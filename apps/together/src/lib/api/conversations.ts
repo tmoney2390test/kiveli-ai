@@ -6,8 +6,12 @@ import type {
 } from '../../types';
 import { withIdempotentRetry } from '../requestRetry';
 import { ensureWebAdultSession } from '../webAdultSession';
-import { invoke, token } from './transport';
+import { invoke, invokeWithTimeout, token } from './transport';
 export const manageConversation = async <T>(input: Record<string, unknown>) => {
+  // Ordinary history and chat opening do not need a separate authorization request.
+  if (input.action === 'open' || input.action === 'messages') {
+    return invokeWithTimeout<T>('together-conversation', input, input.action === 'open' ? 20_000 : 15_000);
+  }
   await ensureWebAdultSession(await token()).catch(() => undefined);
   return invoke<T>('together-conversation', input);
 };

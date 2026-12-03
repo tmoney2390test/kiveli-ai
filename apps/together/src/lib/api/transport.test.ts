@@ -50,9 +50,41 @@ beforeEach(() => {
   mocks.needsConsent.mockReturnValue(false);
   mocks.consent.mockResolvedValue(true);
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('shared API transport', () => {
+  it('ends a stalled chat request and lets a new request load history', async () => {
+    vi.useFakeTimers();
+    const { invokeWithTimeout } = await import('./transport');
+    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    const input = { action: 'messages', conversationId: 'chat' };
+    const result = expect(invokeWithTimeout('together-conversation', input, 15_000))
+      .rejects.toMatchObject({ code: 'REQUEST_TIMEOUT', retryable: true });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await result;
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+
+    fetchMock.mockResolvedValueOnce(response({ data: { messages: [] } }));
+    await expect(invokeWithTimeout('together-conversation', input, 15_000)).resolves.toEqual({ messages: [] });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never dispatches a timed-out meeting after authentication recovers', async () => {
+    vi.useFakeTimers();
+    const { invokeWithTimeout } = await import('./transport');
+    let finishSession!: (session: unknown) => void;
+    mocks.getSession.mockImplementationOnce(() => new Promise(resolve => { finishSession = resolve; }));
+    const result = expect(invokeWithTimeout('together-companion', { action: 'meet' }, 20_000))
+      .rejects.toMatchObject({ code: 'REQUEST_TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await result;
+    finishSession({ data: { session: { access_token: 'test-token', expires_at: Date.now() / 1000 + 3600 } } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   it('preserves authenticated GET requests, cancellation and envelope results', async () => {
     const { invoke } = await import('./transport');
     const controller = new AbortController();

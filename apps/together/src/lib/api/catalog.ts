@@ -6,8 +6,8 @@ import type {
   ScheduleItem,
   Snapshot,
 } from '../../types';
-import { deviceTimezone, invoke } from './transport';
-export const loadSnapshot = () => invoke<Snapshot>('together-bootstrap', undefined, 'GET');
+import { deviceTimezone, invoke, invokeWithTimeout } from './transport';
+export const loadSnapshot = () => invokeWithTimeout<Snapshot>('together-bootstrap', undefined, 20_000, 'GET');
 export const loadIosExplicitDialogueStatus = () =>
   invoke<{ iosExplicitDialogueEnabled: boolean }>(
     'together-bootstrap?scope=content_policy',
@@ -59,8 +59,8 @@ export const bootstrap = (input: {
   interests: string[];
   goals: Array<'Dating' | 'Friendship' | 'Stories' | 'Social worlds'>;
 }) =>
-  invoke<Snapshot>('together-bootstrap', {
+  invokeWithTimeout<Snapshot>('together-bootstrap', {
     action: 'complete_onboarding',
     ...input,
     experienceTimezone: deviceTimezone(),
-  });
+  }, 20_000);
