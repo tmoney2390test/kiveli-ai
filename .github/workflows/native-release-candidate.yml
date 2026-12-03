@@ -9,6 +9,10 @@ on:
         default: all
         type: choice
         options: [all, ios, android]
+      ios_launch_only:
+        description: Verify a cold iPad launch in Release configuration without creating a store build
+        default: false
+        type: boolean
   pull_request:
     paths:
       - 'apps/together/**'
@@ -33,7 +37,7 @@ jobs:
       - run: pnpm --filter @together/app typecheck
 
   build-release-candidate:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.ios_launch_only
     needs: validate-native-config
     runs-on: ubuntu-latest
     strategy:
@@ -52,3 +56,44 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: node scripts/run-eas-with-lean-context.mjs build --platform ${{ matrix.platform }} --profile releaseCandidate --non-interactive --no-wait
+
+  verify-ios-launch:
+    if: github.event_name == 'workflow_dispatch' && inputs.ios_launch_only
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: apps/together
+    env:
+      EAS_BUILD_PLATFORM: ios
+      EAS_BUILD_PROFILE: production
+      EXPO_PUBLIC_SUPABASE_URL: https://example.com
+      EXPO_PUBLIC_SUPABASE_NATIVE_URL: https://example.com
+      EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ios-launch-test-key
+      EXPO_PUBLIC_KIVELLE_ERROR_REPORTING_ENABLED: 'false'
+      EXPO_PUBLIC_KIVELLE_APPLE_AUTH_ENABLED: 'true'
+      EXPO_PUBLIC_KIVELLE_GOOGLE_AUTH_ENABLED: 'true'
+      EXPO_PUBLIC_KIVELLE_REVENUECAT_ENABLED: 'true'
+      EXPO_PUBLIC_REVENUECAT_IOS_API_KEY: appl_launch_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 11.16.0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - name: Build the native Release app for iPad
+        run: |
+          pnpm exec expo prebuild --platform ios --no-install
+          (cd ios && pod install)
+          xcodebuild -workspace ios/KivelliAI.xcworkspace -scheme KivelliAI \
+            -configuration Release -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/kivelli-ios" CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Verify the signed-out welcome screen from a fresh install
+        run: bash ../../scripts/check-ios-release-launch.sh "$RUNNER_TEMP/kivelli-ios/Build/Products/Release-iphonesimulator/KivelliAI.app"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kivelli-ios-launch-diagnostics
+          path: ${{ runner.temp }}/kivelli-launch-diagnostics/
+          if-no-files-found: ignore
