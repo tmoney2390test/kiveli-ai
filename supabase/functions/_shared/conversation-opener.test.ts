@@ -26,7 +26,7 @@ function fakeDb(existing: boolean, insertError = false) {
 Deno.test('new meetings persist the character opener once', async () => {
   const { db, inserted } = fakeDb(false);
   assertEquals(await ensureConversationOpener({ db, userId: 'user', conversation: { id: 'chat', metadata: {} }, characterInstanceId: 'character', meeting: { openingLine: 'Welcome.' } }), true);
-  assertEquals(inserted[0].content, 'Welcome.');
+  assertEquals(inserted[0]?.content, 'Welcome.');
   const existing = fakeDb(true);
   assertEquals(await ensureConversationOpener({ db: existing.db, userId: 'user', conversation: { id: 'chat', metadata: {} }, characterInstanceId: 'character', meeting: { openingLine: 'Welcome.' } }), false);
   assertEquals(existing.inserted.length, 0);
@@ -35,7 +35,27 @@ Deno.test('new meetings persist the character opener once', async () => {
 Deno.test('fresh chats use a reconnection opener, never a first-meeting line', async () => {
   const { db, inserted } = fakeDb(false);
   await ensureConversationOpener({ db, userId: 'user', conversation: { id: 'fresh', metadata: { freshChatRequestId: 'request' } }, characterInstanceId: 'character', meeting: { opening_line: 'We have never met.' } });
-  assertEquals(inserted[0].content, "I'm here. What's on your mind?");
+  assertEquals(inserted[0]?.content, "I'm here. What's on your mind?");
+});
+
+Deno.test('iOS saves fixed server-authored greetings with the iOS approval metadata', async () => {
+  const { db, inserted } = fakeDb(false);
+  for (const [metadata, expected] of [
+    [{}, "It's good to meet you. What brings you here?"],
+    [{ freshChatRequestId: 'request' }, "I'm here. What's on your mind?"],
+  ] as const) {
+    await ensureConversationOpener({
+      db, userId: 'user', conversation: { id: 'chat', metadata }, characterInstanceId: 'character',
+      meeting: { opening_line: 'Unreviewed authored text' }, iosStore: true,
+    });
+    const row = inserted.at(-1);
+    assertEquals(row?.content, expected);
+    assertEquals(row?.moderation_status, 'approved');
+    assertEquals(row?.provider_metadata, {
+      contentRating: 'safe', visibilityScope: 'all', moderationVersion: 'ios-store-text-v1',
+      systemEvent: 'conversation_opening',
+    });
+  }
 });
 
 Deno.test('a branch reads its copied prefix without creating a duplicate opener', async () => {

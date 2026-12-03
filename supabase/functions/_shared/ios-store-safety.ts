@@ -27,7 +27,6 @@ const unavailableIosEndpoints = new Set([
   'together-introduction',
   'together-dialogue-suggestion',
   'together-scene-reaction',
-  'together-scenario',
   'together-stories',
   'together-story-dialogue',
   'together-video-prices',
@@ -39,6 +38,13 @@ export function enforceIosStoreEndpoint(request: Request): void {
   if (endpoint && unavailableIosEndpoints.has(endpoint)) {
     throw new AppError('FORBIDDEN', 'This feature is unavailable in the iOS app.', 403);
   }
+}
+
+/** Existing iOS clients still check for active stories when opening a chat. */
+export function useEmptyIosStoreScenarioList(request: Request, action: string): boolean {
+  if (!isIosStoreRequest(request)) return false;
+  if (request.method === 'POST' && action === 'list') return true;
+  throw new AppError('FORBIDDEN', 'This feature is unavailable in the iOS app.', 403);
 }
 
 export function requireIosStoreText(result: StoreModerationResult): void {

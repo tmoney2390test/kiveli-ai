@@ -161,7 +161,7 @@ serve(async (request, correlationId) => {
 
   const conversation=await getActiveConversation(db, user.id, companion.id, true);
   if(!conversation)throw new AppError('INTERNAL_ERROR','Your conversation could not be opened. Please try again.',500,true);
-  await ensureConversationOpener({db,userId:user.id,conversation,characterInstanceId:companion.id,meeting});
+  await ensureConversationOpener({db,userId:user.id,conversation,characterInstanceId:companion.id,meeting,iosStore});
   await unlockOnboardingWorlds(db,user.id,String(meetingLocation.world_id),now);
 
   const { data: schedules } = await db.from('together_schedule_templates').select('*,together_locations(name,world_id)').eq('character_version_id', selectedVersion.id);

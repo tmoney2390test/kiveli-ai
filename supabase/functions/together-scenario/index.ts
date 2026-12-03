@@ -8,6 +8,7 @@ import {scenarioCatalog,scenarioSessionView,storylineFor} from '../_shared/scena
 import {assertLocationAccess,loadWorldProgress} from '../_shared/kivelle-world-progress.ts';
 import {resolveWorldAccess} from '../_shared/together-place.ts';
 import {requireAiDataConsent} from '../_shared/kivelle-ai-consent.ts';
+import {useEmptyIosStoreScenarioList} from '../_shared/ios-store-safety.ts';
 const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('list')}),
  z.object({action:z.literal('start'),scenarioId:z.string().max(110),conversationId:z.string().uuid(),characterInstanceId:z.string().uuid(),continuityId:z.string().uuid()}),
@@ -16,7 +17,9 @@ const schema=z.discriminatedUnion('action',[
  z.object({action:z.literal('checkpoint'),sessionId:z.string().uuid(),revision:z.number().int().nonnegative(),requestId:z.string().uuid(),note:z.string().trim().min(10).max(600)}),
 ]);
 serve(async(request,correlationId)=>{
- const {user,db}=await authenticated(request),input=await parseBody(request,schema),continuity=await activeContinuity(db,user.id);
+ const {user,db}=await authenticated(request),input=await parseBody(request,schema);
+ if(useEmptyIosStoreScenarioList(request,input.action))return json({data:{sessions:[]},correlationId},200,correlationId);
+ const continuity=await activeContinuity(db,user.id);
  await enforceRateLimit(db,user.id,'together_scenario',120,3600);
  if(input.action==='list'){
   const {data,error}=await db.from('together_scenario_sessions').select('*').eq('user_id',user.id).eq('continuity_id',continuity.id).order('updated_at',{ascending:false});

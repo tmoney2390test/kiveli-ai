@@ -1,7 +1,7 @@
 import { assertEquals, assertThrows } from 'jsr:@std/assert@1';
 import { iosStoreCatalogRevision, iosStoreCharacter, iosStoreCharacterSlugs, iosStoreEditorialTextAllowed, iosStoreImageApproved, iosStoreModerationVersion, iosStoreTextApproved } from '../../../packages/together-domain/src/ios-store-content.ts';
 import { iosStorePlaceAllowed } from '../../../packages/together-domain/src/ios-store-places.ts';
-import { enforceIosStoreEndpoint, projectIosStoreSnapshot, requireIosStoreCharacter, requireIosStoreText } from './ios-store-safety.ts';
+import { enforceIosStoreEndpoint, projectIosStoreSnapshot, requireIosStoreCharacter, requireIosStoreText, useEmptyIosStoreScenarioList } from './ios-store-safety.ts';
 import { projectConversationRows } from './content-projection.ts';
 import { AppError } from './types.ts';
 
@@ -102,4 +102,17 @@ Deno.test('the runtime guard closes restricted iOS endpoints and preserves the w
   assertThrows(() => enforceIosStoreEndpoint(new Request(url, { headers: { 'x-kivelli-client-platform': 'ios' } })), AppError);
   enforceIosStoreEndpoint(new Request(url));
   enforceIosStoreEndpoint(new Request('https://example.supabase.co/together-world-pulse', { headers: { 'x-kivelli-client-platform': 'ios' } }));
+});
+
+Deno.test('iOS story compatibility returns only the empty list for the older chat screen', () => {
+  const url = 'https://example.supabase.co/functions/v1/together-scenario';
+  const headers = { 'x-kivelli-client-platform': 'ios' };
+  const request = new Request(url, { headers, method: 'POST' });
+  enforceIosStoreEndpoint(request);
+  assertEquals(useEmptyIosStoreScenarioList(request, 'list'), true);
+  for (const action of ['start', 'pause', 'complete', 'checkpoint']) {
+    assertThrows(() => useEmptyIosStoreScenarioList(request, action), AppError);
+    assertEquals(useEmptyIosStoreScenarioList(new Request(url, { method: 'POST' }), action), false);
+  }
+  assertThrows(() => useEmptyIosStoreScenarioList(new Request(url, { headers }), 'list'), AppError);
 });

@@ -3,18 +3,23 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { imagePreviewUrl, signImagePreviews } from './media-image-previews.ts';
 import { issueAdultAssetUrl, type AdultAccessContext } from './web-adult-access.ts';
 import { collapseRestrictedRuns, isSafelyVisible } from '../../../packages/together-domain/src/content-projection.ts';
+import { projectLegacyIosOpening, type ConversationOpeningKind } from './conversation-opener.ts';
 
 export type ContentRating='safe'|'suggestive'|'explicit';
 export type VisibilityScope='all'|'web_adult';
 type Row=Record<string,unknown>;
-export type ConversationProjectionAccess={authorizedWebAdult:boolean;authorizedPrivateAdultText:boolean;iosStore?:boolean};
+export type ConversationProjectionAccess={authorizedWebAdult:boolean;authorizedPrivateAdultText:boolean;iosStore?:boolean;iosLegacyOpening?:ConversationOpeningKind};
 type ProjectionAccessInput=boolean|ConversationProjectionAccess;
 
 export function isSafePolicy(row:Row):boolean{return isSafelyVisible(row);}
 
 export function projectConversationRows(rows:Row[],accessInput:ProjectionAccessInput,characterName='your companion'):Row[]{
   const access=normalizeProjectionAccess(accessInput);
-  if(access.iosStore)return collapseRestrictedRuns(rows.map(stripIosStoreAttachments),run=>safeBridgeRow(run,characterName,true),iosStoreMessageApproved);
+  if(access.iosStore){
+    const opening=access.iosLegacyOpening;
+    const projected=rows.map(row=>stripIosStoreAttachments(opening?projectLegacyIosOpening(row,opening):row));
+    return collapseRestrictedRuns(projected,run=>safeBridgeRow(run,characterName,true),iosStoreMessageApproved);
+  }
   if(access.authorizedWebAdult)return rows;
   return collapseRestrictedRuns(rows.map((row)=>isVisibleTextPolicy(row,access)?stripRestrictedRelations(row,access):row),(run)=>safeBridgeRow(run,characterName),(row)=>isVisibleTextPolicy(row,access));
 }

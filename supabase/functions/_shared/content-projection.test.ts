@@ -1,5 +1,6 @@
 import{assertEquals}from'jsr:@std/assert@1';
 import{projectConversationRows,safeSearchRows}from'./content-projection.ts';
+import{legacyIosOpeningKind}from'./conversation-opener.ts';
 
 Deno.test('native projection collapses restricted text and attachment metadata into one neutral event',()=>{
   const rows=[
@@ -19,6 +20,39 @@ Deno.test('safe search fails closed for unknown rows and never returns restricte
   const rows=[{id:'unknown',content:'uncertain'},{id:'safe',content:'ordinary',content_rating:'safe',visibility_scope:'all'},{id:'adult',content:'restricted',content_rating:'explicit',visibility_scope:'web_adult'}];
   assertEquals(safeSearchRows(rows,false).map((row)=>row.id),['safe']);
   assertEquals(safeSearchRows(rows,true).length,3);
+});
+
+Deno.test('iOS replaces only a legacy direct opener with fixed safe text', () => {
+  const opener = {
+    id: 'opener', conversation_id: 'chat', conversation_sequence: 1, role: 'assistant',
+    content: 'Unreviewed authored opener', content_rating: 'safe', visibility_scope: 'all',
+    moderation_status: 'approved', moderation_version: 'server-policy-v1', delivery_status: 'complete',
+    provider_metadata: {}, together_conversation_attachments: [],
+  };
+  const ios = { authorizedWebAdult: false, authorizedPrivateAdultText: false, iosStore: true } as const;
+  const options = { ...ios, iosLegacyOpening: legacyIosOpeningKind({ kind: 'direct' }) };
+  const later = { ...opener, id: 'later', conversation_sequence: 2 };
+  const approved = { ...later, id: 'approved', content: 'Ordinary reviewed text', moderation_version: 'ios-store-text-v1' };
+  const [greeting, hidden, visible] = projectConversationRows([opener, later, approved], options);
+  assertEquals(greeting?.id, 'opener');
+  assertEquals(greeting?.content, "It's good to meet you. What brings you here?");
+  assertEquals(greeting?.role, 'assistant');
+  assertEquals(hidden?.id, 'bridge-later-later');
+  assertEquals(visible?.id, 'approved');
+  assertEquals(projectConversationRows([opener], false)[0]?.content, 'Unreviewed authored opener');
+
+  const fresh = legacyIosOpeningKind({ kind: 'direct', metadata: { freshChatRequestId: 'request' } });
+  assertEquals(projectConversationRows([opener], { ...ios, iosLegacyOpening: fresh })[0]?.content, "I'm here. What's on your mind?");
+  assertEquals(legacyIosOpeningKind({ kind: 'direct', metadata: { branchId: 'branch' } }), undefined);
+  assertEquals(legacyIosOpeningKind({ kind: 'group' }), undefined);
+  for (const row of [
+    { ...opener, role: 'user' },
+    { ...opener, visibility_scope: 'web_adult', content_rating: 'explicit' },
+    { ...opener, provider_metadata: { provider: 'generated' } },
+    { ...opener, together_conversation_attachments: [{ id: 'attachment' }] },
+  ]) {
+    assertEquals(projectConversationRows([row], options)[0]?.id, 'bridge-opener-opener');
+  }
 });
 
 Deno.test('private adult text projection admits only server-policy-marked explicit text',()=>{

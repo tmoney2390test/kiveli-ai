@@ -117,7 +117,7 @@ serve(async(request,correlationId)=>{
       const sceneUpdate=await db.from('together_conversations').update({metadata:mergeConversationSceneMetadata(conversation.metadata??{},scene),updated_at:now}).eq('id',conversation.id).eq('user_id',user.id);
       if(sceneUpdate.error)throw new AppError('INTERNAL_ERROR','Your first meeting scene could not begin. Please try again.',500,true);
     }
-    if(!count)await ensureConversationOpener({db,userId:user.id,conversation,characterInstanceId:instance.id,meeting});
+    if(!count)await ensureConversationOpener({db,userId:user.id,conversation,characterInstanceId:instance.id,meeting,iosStore});
   }
   await track(db,user.id,'companion_selected',{continuity_id:continuity.id,character_template_id:template.id,character_instance_id:instance.id,source:input.source});
   await track(db,user.id,'first_meeting_started',{character_instance_id:instance.id,source:input.source});
